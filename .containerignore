@@ -1,0 +1,4 @@
+**
+!build/quarkus-app/**
+!build/migration/**
+!build/*-runner

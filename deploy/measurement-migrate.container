@@ -1,0 +1,15 @@
+[Unit]
+Description=Apply and verify the measurement schema
+
+[Container]
+Image=localhost/measurement-reference:1.0.0-migrate
+Network=measurement.network
+Environment=MIGRATION_URL=jdbc:postgresql://measurement-db:5432/measurement
+Secret=measurement-owner,type=env,target=MIGRATION_PASSWORD
+User=10001:10001
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Type=oneshot
+TimeoutStartSec=180

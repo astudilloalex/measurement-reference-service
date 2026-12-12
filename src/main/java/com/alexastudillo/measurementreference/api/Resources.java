@@ -1,0 +1,44 @@
+package com.alexastudillo.measurementreference.api;
+
+import com.alexastudillo.measurementreference.domain.*;
+import com.alexastudillo.measurementreference.application.*;
+import io.smallrye.mutiny.Uni;
+import java.time.*;
+import java.util.*;
+import com.fasterxml.jackson.databind.*;
+import jakarta.inject.Inject;
+import jakarta.ws.rs.*;
+import jakarta.ws.rs.core.*;
+import io.quarkus.runtime.annotations.RegisterForReflection;
+
+@Path("/api/v1")
+@Produces(MediaType.APPLICATION_JSON)
+@RegisterForReflection(targets={Resources.ResolvedUnit.class,Resources.QuantityKind.class,Identifier.class,
+    Measurements.Check.class,Measurements.Batch.class})
+public class Resources {
+    @Inject Measurements service;
+    @Inject Envelopes responses;
+    @Inject ObjectMapper mapper;
+
+    public record ResolvedUnit(Identifier identifier,String preferredCoreCode,String quantityKind,
+                               String name,String symbol,boolean active,boolean conversionAvailable) {
+        static ResolvedUnit from(Entry e) {
+            var u=e.unit();
+            return new ResolvedUnit(e.identifier(),u.preferredCoreCode(),u.kind().code(),u.name(),u.symbol(),
+                e.active(),e.conversionAvailable());
+        }
+    }
+
+    public record QuantityKind(String code,String name,boolean requiresValueType,String referenceCoreCode) {
+        static QuantityKind from(Kind k) {
+            return new QuantityKind(k.code(),k.name(),k.requiresValueType(),k.referenceCoreCode());
+        }
+    }
+
+    @GET @Path("measurement-units/resolve")
+    public Uni<Response> resolve(@Context UriInfo uri) {
+        var inputs = new Inputs(uri.getQueryParameters());
+        return service.resolve(new Identifier(inputs.read("system",null),inputs.read("code",null)))
+            .map(entry -> responses.ok("MEASUREMENT_UNIT_RESOLVED",ResolvedUnit.from(entry)));
+    }
+}

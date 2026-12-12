@@ -3,6 +3,7 @@ package com.alexastudillo.measurementreference;
 import com.alexastudillo.measurementreference.application.InvalidUseCase;
 import com.alexastudillo.measurementreference.domain.Allowed;
 import com.alexastudillo.measurementreference.domain.Forbidden;
+import com.alexastudillo.measurementreference.domain.ForbiddenJdkAdapters;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchRule;
@@ -13,7 +14,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class ArchitectureBoundaryTest {
     private static final String ROOT = "com.alexastudillo.measurementreference.";
     private static final ArchRule PURE = classes().that().resideInAPackage(ROOT + "domain..")
-        .should().onlyDependOnClassesThat().resideInAnyPackage("java..", ROOT + "domain..");
+        .should().onlyDependOnClassesThat().resideInAnyPackage("java..", ROOT + "domain..")
+        .andShould().onlyDependOnClassesThat().resideOutsideOfPackages("java.net..", "java.sql..");
 
     @Test void detectsIllegalDependency() {
         requireHttpViolation(Forbidden.class);
@@ -32,6 +34,16 @@ class ArchitectureBoundaryTest {
         assertEquals(1, details.size(), "Only the forbidden fixture may contribute a violation");
         assertTrue(details.getFirst().contains(Forbidden.class.getName() + ".response"));
         assertTrue(details.getFirst().contains("jakarta.ws.rs.core.Response"));
+    }
+
+    @Test void domainMustAlsoRejectHttpAndJdbcProvidedByTheJdk() {
+        var fixture = new ClassFileImporter().importClasses(ForbiddenJdkAdapters.class);
+        var failures = PURE.evaluate(fixture).getFailureReport().getDetails();
+        assertEquals(2, failures.size(), "Expected both JDK adapter dependencies to be rejected");
+        assertTrue(failures.stream().anyMatch(s ->
+            s.contains("ForbiddenJdkAdapters.http") && s.contains("java.net.http.HttpClient")));
+        assertTrue(failures.stream().anyMatch(s ->
+            s.contains("ForbiddenJdkAdapters.jdbc") && s.contains("java.sql.Connection")));
     }
 
     @Test void applicationCannotDependOnHttpJdbcOrEitherAdapter() {

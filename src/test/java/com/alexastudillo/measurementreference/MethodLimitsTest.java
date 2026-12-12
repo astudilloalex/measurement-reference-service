@@ -9,12 +9,12 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MethodLimitsTest {
-    @Test void productionMethodsStaySmall() throws Exception {
+    @Test void allJavaMethodsStaySmall() throws Exception {
         var compiler=ToolProvider.getSystemJavaCompiler();
         List<String> errors=new ArrayList<>();
         try (var manager=compiler.getStandardFileManager(null,null,null);
              var paths=Files.walk(Path.of("src"))) {
-            var files=paths.filter(p->p.toString().matches("src/(main|migration)/java/.*[.]java")).toList();
+            var files=paths.filter(p->p.toString().matches("src/[^/]+/java/.*[.]java")).toList();
             var task=(JavacTask)compiler.getTask(null,manager,null,null,null,manager.getJavaFileObjectsFromPaths(files));
             var positions=Trees.instance(task).getSourcePositions();
             for (var file:task.parse()) new Audit(file,positions,errors).scan(file,null);
@@ -32,6 +32,10 @@ class MethodLimitsTest {
             this.errors=errors;
         }
 
+        private boolean exceedsLimits(long lines, int complexity, int parameters) {
+            return lines > 25 || complexity > 5 || parameters > 4;
+        }
+
         @Override public Void visitMethod(MethodTree method,Void unused) {
             if (method.getBody()==null || method.getReturnType()==null) return null;
             var lines=file.getLineMap();
@@ -39,7 +43,7 @@ class MethodLimitsTest {
                 -lines.getLineNumber(positions.getStartPosition(file,method))+1;
             var count=new Branches();
             count.scan(method.getBody(),null);
-            if (length>25 || count.complexity>5 || method.getParameters().size()>4)
+            if (exceedsLimits(length, count.complexity, method.getParameters().size()))
                 errors.add(file.getSourceFile().getName()+" "+method.getName()+" lines="+length+
                     " complexity="+count.complexity+" parameters="+method.getParameters().size());
             return null;

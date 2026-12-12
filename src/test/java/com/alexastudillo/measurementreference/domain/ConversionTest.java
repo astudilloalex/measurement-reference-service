@@ -27,10 +27,16 @@ class ConversionTest {
             assertThrows(Problem.class,()->run(bad,"EA EA",Precision.parse(0,"DOWN"),null));
         var max="9".repeat(30)+"."+"0".repeat(30);
         assertEquals(max,run(max,"KMH KMH",Precision.parse(30,"DOWN"),null).value());
+    }
+
+    @Test void signedTiesAcrossRoundingModes() {
         for(var mode:RoundingMode.values()) for(var x:List.of("-2.5","2.5")) {
             if(mode==RoundingMode.UNNECESSARY) fails("ROUNDING_REQUIRED",x,"EA EA",null);
             else assertEquals(new BigDecimal(x).setScale(0,mode).toPlainString(),run(x,"EA EA",Precision.parse(0,mode.name()),null).value());
         }
+    }
+
+    @Test void exactMassRoundTrips() {
         for(int n=-100;n<=100;n++) {
             var grams=run(""+n,"KG GRM",Precision.parse(0,"UNNECESSARY"),null);
             assertEquals(""+n,run(grams.value(),"GRM KG",Precision.parse(0,"UNNECESSARY"),null).value());

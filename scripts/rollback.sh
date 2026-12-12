@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ./scripts/verify.sh verifyArtifact
+version=${POSTGRES_VERSION:-19}
+[[ $version =~ ^(18|19)([.][0-9]+)?$ ]] || exit 2
 name="measurement-$(openssl rand -hex 8)"
 tmp=$(mktemp -d)
 cleanup() {
@@ -20,22 +22,24 @@ printf 'FROM %s:jvm\nENV JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=60\n' "$name" |
     docker build -q -t "$name:candidate" -
 docker network create "$name" >/dev/null
 docker run -d --name "$name-db" --network "$name" --network-alias measurement-db \
-    -e POSTGRES_PASSWORD="$(openssl rand -hex 20)" postgres:19 >/dev/null
+    -e POSTGRES_PASSWORD="$(openssl rand -hex 20)" "postgres:$version" >/dev/null
 for i in {1..60}; do
     if docker exec "$name-db" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
     sleep 1
 done
-export DATABASE_PASSWORD=$(openssl rand -hex 16) MIGRATION_PASSWORD=$(openssl rand -hex 16)
-docker exec -i -e MIGRATION_PASSWORD -e DATABASE_PASSWORD "$name-db" psql -U postgres <deploy/provision.sql
+DB_PASSWORD=$(openssl rand -hex 16)
+FLYWAY_DB_PASSWORD=$(openssl rand -hex 16)
+export DB_PASSWORD FLYWAY_DB_PASSWORD
+docker exec -i -e FLYWAY_DB_PASSWORD -e DB_PASSWORD "$name-db" psql -U postgres <deploy/provision.sql
 
 migrate() {
-    docker run --rm --name "$name-migrate" --network "$name" -e MIGRATION_PASSWORD \
-        -e MIGRATION_URL=jdbc:postgresql://measurement-db:5432/measurement "$@" "$name:migrate"
+    docker run --rm --name "$name-migrate" --network "$name" -e FLYWAY_DB_PASSWORD \
+        -e DB_JDBC_URL=jdbc:postgresql://measurement-db:5432/measurement_reference_service "$@" "$name:migrate"
 }
 
 smoke() {
     docker run -d --name "$name-app" --network "$name" -p 127.0.0.1::8080 -p 127.0.0.1::9000 \
-        -e DATABASE_PASSWORD -e DATABASE_URL=postgresql://measurement-db:5432/measurement \
+        -e DB_PASSWORD -e DB_REACTIVE_URL=postgresql://measurement-db:5432/measurement_reference_service \
         -e QUARKUS_MANAGEMENT_HOST=0.0.0.0 "$name:$1" >/dev/null
     local api health
     api=$(docker port "$name-app" 8080/tcp)
@@ -53,8 +57,8 @@ cp -r build/migration/sql "$tmp/"
 echo 'CREATE INDEX smoke_kind_name ON quantity_kinds(name);' > "$tmp/sql/V999__compatible_index.sql"
 chmod -R a+rX "$tmp/sql"
 migrate --mount "type=bind,source=$tmp/sql,target=/migration/sql,readonly"
-unset MIGRATION_PASSWORD
+unset FLYWAY_DB_PASSWORD
 smoke candidate
 smoke jvm
-docker exec "$name-db" psql -XAt -U postgres measurement -c "SELECT to_regclass('smoke_kind_name')" |
+docker exec "$name-db" psql -XAt -U postgres measurement_reference_service -c "SELECT to_regclass('smoke_kind_name')" |
     grep -Fx smoke_kind_name

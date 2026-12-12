@@ -31,7 +31,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: reports-${{ github.job }}
+          name: reports-${{ github.job }}-${{ strategy.job-index }}
           path: build/reports/tests
           retention-days: 3
           if-no-files-found: ignore
@@ -39,10 +39,17 @@ jobs:
   postgres:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['18', '19']
+    env:
+      POSTGRES_VERSION: ${{ matrix.postgres }}
     steps:
       - *checkout
       - *java
       - run: ./scripts/verify.sh postgres
+      - run: bash tests/role-upgrade.sh
       - run: ./scripts/rollback.sh
       - *reports
 

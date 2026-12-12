@@ -10,7 +10,7 @@ import uuid
 
 SERVICE = int(os.environ["SERVICE_PORT"])
 MANAGEMENT = int(os.environ["MANAGEMENT_PORT"])
-SQL = ["docker", "exec", "-i", sys.argv[1], "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "measurement"]
+SQL = ["docker", "exec", "-i", sys.argv[1], "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "measurement_reference_service"]
 RESOLVE = "/api/v1/measurement-units/resolve?system=CORE&code=KG"
 KINDS = "/api/v1/quantity-kinds/list"
 VALIDATE = "/api/v1/measurement-units/validate"
@@ -50,7 +50,7 @@ def identifier(code):
 
 def check_queries():
     count = """SELECT coalesce(sum(calls), 0) FROM pg_stat_statements
-               WHERE userid='measurement_reader'::regrole AND query LIKE '%from unit_codes c%'"""
+               WHERE userid='measurement_reference_runtime'::regrole AND query LIKE '%from unit_codes c%'"""
     for n in [1, 100]:
         before = int(query(count))
         items = [identifier("KG")] + [identifier(f"UNLISTED{i}") for i in range(1, n)]
@@ -85,18 +85,18 @@ def check_slow():
 
 
 def check_outage():
-    query("""ALTER ROLE measurement_reader NOLOGIN;
-             SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='measurement_reader';""")
+    query("""ALTER ROLE measurement_reference_runtime NOLOGIN;
+             SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='measurement_reference_runtime';""")
     try:
         assert request("/q/health/live")["status"] == "UP"
         assert request("/q/health/ready", expected=503)["status"] == "DOWN"
         assert request(RESOLVE, expected=503)["code"] == "REFERENCE_STORE_UNAVAILABLE"
     finally:
-        query("ALTER ROLE measurement_reader LOGIN;")
+        query("ALTER ROLE measurement_reference_runtime LOGIN;")
     assert request("/q/health/ready")["status"] == "UP"
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
         assert all(item["data"]["active"] for item in pool.map(request, [RESOLVE] * 12))
-    assert query("""SELECT count(*) FROM pg_stat_activity WHERE usename='measurement_reader'
+    assert query("""SELECT count(*) FROM pg_stat_activity WHERE usename='measurement_reference_runtime'
                     AND state <> 'idle'""") == "0"
 
 

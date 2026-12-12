@@ -16,11 +16,59 @@ def schema(sql):
 
 
 class Contracts(unittest.TestCase):
+    def test_fresh_install_keeps_the_original_ddl_and_uses_only_the_runtime_login(self):
+        original = (migrations / "V1__create_measurement_reference.sql").read_text()
+        baseline = migrations / "B1__create_measurement_reference.sql"
+        self.assertTrue(baseline.exists(), "Fresh installations still require the old reader role")
+        self.assertEqual(original.replace("TO measurement_reader;", "TO measurement_reference_runtime;"),
+                         baseline.read_text())
+
+    def test_provisioning_uses_two_service_logins(self):
+        provision = Path("deploy/provision.sql").read_text()
+        self.assertEqual(["measurement_reference_migration", "measurement_reference_runtime"],
+                         re.findall(r"CREATE ROLE (\w+) LOGIN", provision))
+        self.assertIn("CREATE DATABASE measurement_reference_service OWNER measurement_reference_migration", provision)
+        self.assertIn("GRANT USAGE ON SCHEMA public TO measurement_reference_runtime", provision)
+        self.assertNotIn("measurement_reader", provision)
+        self.assertNotIn("measurement_owner", provision)
+
+    def test_both_production_postgres_versions_are_exercised(self):
+        workflow = Path(".github/workflows/verify.yml").read_text()
+        self.assertIn("postgres: ['18', '19']", workflow)
+        self.assertIn("POSTGRES_VERSION: ${{ matrix.postgres }}", workflow)
+        for script in ("postgres.sh", "rollback.sh"):
+            self.assertIn("POSTGRES_VERSION", Path("scripts", script).read_text())
+
+    def test_catalog_environment_names(self):
+        runtime = Path("src/main/resources/application.properties").read_text()
+        flyway = Path("src/migration/java/Migrate.java").read_text()
+        for key in ("DB_USERNAME", "DB_REACTIVE_URL", "DB_PASSWORD"):
+            with self.subTest(key=key):
+                self.assertIn("${" + key + ":", runtime)
+        for key in ("FLYWAY_DB_USERNAME", "DB_JDBC_URL", "FLYWAY_DB_PASSWORD"):
+            with self.subTest(key=key):
+                self.assertIn('"' + key + '"', flyway)
+                self.assertNotIn(key, runtime)
+
+    def test_pgadmin_scripts(self):
+        path = Path("deploy/pgadmin")
+        login = (path / "01_roles.sql").read_text()
+        self.assertEqual(["measurement_reference_migration", "measurement_reference_runtime"],
+                         re.findall(r"CREATE ROLE (\w+) LOGIN", login))
+        database = (path / "02_database.sql").read_text()
+        self.assertEqual(1, database.count(";"))
+        self.assertIn("CREATE DATABASE measurement_reference_service", database)
+        grants = (path / "03_permissions.sql").read_text()
+        self.assertIn("current_database() <> 'measurement_reference_service'", grants)
+        self.assertIn("REVOKE ALL ON SCHEMA public FROM PUBLIC", grants)
+        self.assertNotIn("measurement_reader", login + database + grants)
+
     def test_coefficient_migration(self):
         from hashlib import sha256
         pinned = {
             "V1__create_measurement_reference.sql": "123163c7fcfc9def7959271d00f50c59cd3292a91d29f970ad69787160eab965",
             "V2__publish_catalog.sql": "ecc92d7e5d3d4dadf30d58f48399434ecc8b479605ed153039c984b2cbd260bc",
+            "V3__protect_exact_coefficients.sql": "42d1b7374793a627718a6ae876baaf900cdc704af824710a383c403babeb4ace",
         }
         for filename, digest in pinned.items():
             self.assertEqual(digest, sha256((migrations / filename).read_bytes()).hexdigest())

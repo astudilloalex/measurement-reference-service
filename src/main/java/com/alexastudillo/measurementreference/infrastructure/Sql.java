@@ -36,9 +36,15 @@ final class Sql {
             """.formatted(query,order,order);
     }
 
-    // Probe only the published v1 reference set, independent of the number of aliases and revisions.
+    // Check the V3 guards without granting runtime access to Flyway history.
+    // The reference probe remains independent of the number of aliases and revisions.
     static final String READY = """
-        select count(*)=9 as healthy, 1 as marker
+        select count(*)=9 and (
+            select count(*)=3 from pg_catalog.pg_constraint
+            where conrelid=cast('unit_conversion_rules' as regclass)
+              and contype='c' and convalidated
+              and conname in ('exact_multiplier','exact_offset','exact_denominator')
+        ) as healthy, 1 as marker
         from quantity_kinds k
         """ + REFERENCE + """
         join lateral (

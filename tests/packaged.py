@@ -125,7 +125,13 @@ def check_revisions():
 
 
 def check_missing_catalog():
+    # V2 already has a complete seed, so reference counts alone cannot detect a missing V3.
+    definition = query("""SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                          WHERE conrelid='unit_conversion_rules'::regclass AND conname='exact_multiplier';""")
+    assert definition
     for damage, repair in [
+        ("ALTER TABLE unit_conversion_rules DROP CONSTRAINT exact_multiplier",
+         "ALTER TABLE unit_conversion_rules ADD CONSTRAINT exact_multiplier " + definition),
         ("ALTER TABLE unit_codes RENAME TO unavailable_codes",
          "ALTER TABLE unavailable_codes RENAME TO unit_codes"),
         ("UPDATE unit_codes SET is_active=false WHERE code_system='CORE' AND code='KEL'",

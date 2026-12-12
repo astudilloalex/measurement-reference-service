@@ -1,5 +1,5 @@
 package com.alexastudillo.measurementreference.domain;
 
-class Forbidden {
+public class Forbidden {
     jakarta.ws.rs.core.Response response;
 }

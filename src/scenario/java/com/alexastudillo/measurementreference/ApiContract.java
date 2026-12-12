@@ -31,6 +31,7 @@ final class ApiContract {
         routes(document.path("paths"));
         ResourceInventory.verify(document.path("paths"));
         rejectDrift();
+        rejectWireDrift();
         verifyInputs();
         verifyErrors();
         rejectedRequests();
@@ -100,6 +101,18 @@ final class ApiContract {
         assertThrows(AssertionError.class, () -> validate(success.path("schema"), corrupt.path("data")));
     }
 
+    private void rejectWireDrift() {
+        var page = media(operation(UNITS).at("/responses/200"));
+        ObjectNode counts = page.required("example").deepCopy();
+        counts.put("totalPages", 3.0);
+        var result = media(operation(CONVERT).at("/responses/200"));
+        ObjectNode conversion = result.required("example").deepCopy();
+        ((ObjectNode) conversion.required("data")).put("sourceRuleId", ID.toUpperCase(Locale.ROOT));
+        assertAll(
+            () -> assertThrows(AssertionError.class, () -> validate(page.required("schema"), counts), "Floating page count"),
+            () -> assertThrows(AssertionError.class, () -> validate(result.required("schema"), conversion), "Uppercase rule ID"));
+    }
+
     private void rejectedRequests() throws IOException {
         var resolver = operation(RESOLVE);
         var badCode = JSON.createObjectNode().put("system","CORE").put("code","m/s");
@@ -163,6 +176,20 @@ final class ApiContract {
     private void validate(JsonNode source, JsonNode value) {
         var errors = schemas.compile(source).validate(value);
         assertTrue(errors.isEmpty(), errors::toString);
+        verifyWireFormat(value);
+    }
+
+    // JSON Schema accepts 3.0 as an integer and UUIDs in either case.
+    // Preserve the service's stricter serialization guarantees.
+    private void verifyWireFormat(JsonNode value) {
+        assertFalse(value.isFloatingPointNumber(), "Expected an integer token or decimal string");
+        for (var field : List.of("sourceRuleId", "targetRuleId")) {
+            if (value.has(field)) {
+                var id = value.get(field).asText();
+                assertEquals(UUID.fromString(id).toString(), id);
+            }
+        }
+        value.forEach(this::verifyWireFormat);
     }
 
     private void verifyInputs() {

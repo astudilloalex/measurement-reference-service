@@ -41,4 +41,17 @@ public class Resources {
         return service.resolve(new Identifier(inputs.read("system",null),inputs.read("code",null)))
             .map(entry -> responses.ok("MEASUREMENT_UNIT_RESOLVED",ResolvedUnit.from(entry)));
     }
+
+    @GET @Path("measurement-units/list")
+    public Uni<Response> units(@Context UriInfo uri) {
+        var filter = new Inputs(uri.getQueryParameters()).filter();
+        return service.store().units(filter,service.now()).map(page ->
+            responses.page("MEASUREMENT_UNITS_LISTED",page,page.items().stream().map(ResolvedUnit::from).toList()));
+    }
+
+    @GET @Path("quantity-kinds/list")
+    public Uni<Response> kinds(@Context UriInfo uri) {
+        return service.store().kinds(new Inputs(uri.getQueryParameters()).filter()).map(page ->
+            responses.page("QUANTITY_KINDS_LISTED",page,page.items().stream().map(QuantityKind::from).toList()));
+    }
 }

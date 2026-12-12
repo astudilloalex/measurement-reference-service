@@ -11,25 +11,29 @@ import java.util.*;
 import static com.alexastudillo.measurementreference.Scenario.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Exercise the published OpenAPI examples and the schema subset used by this service. */
+/** Exercise the published OpenAPI examples and the published JSON Schemas. */
 final class ApiContract {
     private static final Map<String,String> OPERATIONS = Map.of(
         KINDS, "listQuantityKinds", UNITS, "listUnits", RESOLVE, "resolveUnit",
         VALIDATE, "validateUnits", CONVERT, "convertMeasurement");
     private static final ObjectMapper JSON = new ObjectMapper();
     private final Scenario http;
+    private final PublishedSchemas schemas;
     private final ObjectNode document;
 
     ApiContract(Scenario http, String spec) throws IOException {
         this.http = http;
         this.document = (ObjectNode) JSON.readTree(spec);
+        this.schemas = new PublishedSchemas(document);
     }
 
     void verify() throws IOException {
         routes(document.path("paths"));
+        ResourceInventory.verify(document.path("paths"));
         rejectDrift();
         verifyInputs();
         verifyErrors();
+        rejectedRequests();
         for (var path : OPERATIONS.keySet()) {
             var operation = operation(path);
             var response = exampleRequest(path, operation);
@@ -67,13 +71,22 @@ final class ApiContract {
                 var field = resolve(node);
                 if (!field.path("in").asText().equals("header")) continue;
                 assertTrue(field.path("required").asBoolean());
-                assertTrue(headers.add(field.path("name").asText()));
+                var name = field.path("name").asText();
+                assertTrue(headers.add(name));
+                validate(field.required("schema"),JSON.getNodeFactory().textNode(name.equals("Process-Id") ? ID : "test-actor"));
             }
             assertEquals(Set.of("Process-Id", "User-Id"), headers);
         });
     }
 
     private void rejectDrift() {
+        ObjectNode absent = document.path("paths").deepCopy();
+        absent.remove(KINDS);
+        assertThrows(AssertionError.class, () -> routes(absent));
+        ObjectNode renamed = document.path("paths").deepCopy();
+        var resolve = (ObjectNode) renamed.path(RESOLVE);
+        resolve.set("post", resolve.remove("get"));
+        assertThrows(AssertionError.class, () -> routes(renamed));
         ObjectNode extra = document.path("paths").deepCopy();
         extra.putObject(ROOT+"unexpected");
         assertThrows(AssertionError.class, () -> routes(extra));
@@ -87,6 +100,26 @@ final class ApiContract {
         assertThrows(AssertionError.class, () -> validate(success.path("schema"), corrupt.path("data")));
     }
 
+    private void rejectedRequests() throws IOException {
+        var resolver = operation(RESOLVE);
+        var badCode = JSON.createObjectNode().put("system","CORE").put("code","m/s");
+        assertThrows(AssertionError.class, () -> validate(resolver.required("x-query-schema"),badCode));
+        check(resolver,400,http.valid().queryParam("system","CORE").queryParam("code","m/s").get(RESOLVE));
+
+        var batch = JSON.createObjectNode();
+        batch.putArray("items").add(badCode);
+        rejectedBody(VALIDATE, batch);
+        var conversion = (ObjectNode) JSON.readTree(EXAMPLE);
+        rejectedBody(CONVERT, conversion.putNull("asOf"));
+    }
+
+    private void rejectedBody(String path, JsonNode body) throws IOException {
+        var operation = operation(path);
+        var schema = media(operation.path("requestBody")).required("schema");
+        assertThrows(AssertionError.class, () -> validate(schema,body));
+        check(operation,400,http.json(body.toString()).post(path));
+    }
+
     private Response exampleRequest(String path, JsonNode operation) {
         if (operation.has("requestBody")) {
             var content = media(operation.path("requestBody"));
@@ -95,12 +128,15 @@ final class ApiContract {
             return http.json(example.toString()).post(path);
         }
         var request = http.valid();
+        var query = JSON.createObjectNode();
         for (var param : operation.path("parameters")) {
             if (!"query".equals(param.path("in").asText())) continue;
             assertTrue(param.has("example"), "Missing query example for " + param.path("name"));
             validate(param.required("schema"), param.get("example"));
+            query.set(param.get("name").asText(), param.get("example"));
             request.queryParam(param.get("name").asText(), param.get("example").asText());
         }
+        if (path.equals(RESOLVE)) validate(operation.required("x-query-schema"), query);
         return request.get(path);
     }
 
@@ -125,53 +161,8 @@ final class ApiContract {
     }
 
     private void validate(JsonNode source, JsonNode value) {
-        var schema = resolve(source);
-        if (schema.has("enum")) assertTrue(schema.get("enum").valueStream().anyMatch(value::equals), value.toString());
-        switch (schema.path("type").asText()) {
-            case "object" -> object(schema, value);
-            case "array" -> array(schema, value);
-            default -> primitive(schema, value);
-        }
-    }
-
-    private void object(JsonNode schema, JsonNode value) {
-        assertTrue(value.isObject());
-        for (var field : schema.path("required")) {
-            assertTrue(value.hasNonNull(field.asText()), "Missing " + field);
-        }
-        for (var entry : value.properties()) {
-            validate(schema.path("properties").required(entry.getKey()), entry.getValue());
-        }
-    }
-
-    private void array(JsonNode schema, JsonNode value) {
-        assertTrue(value.isArray());
-        assertTrue(value.size() >= schema.path("minItems").asInt(0));
-        assertTrue(value.size() <= schema.path("maxItems").asInt(Integer.MAX_VALUE));
-        for (var item : value) validate(schema.required("items"), item);
-    }
-
-    private void primitive(JsonNode schema, JsonNode value) {
-        switch (schema.path("type").asText()) {
-            case "boolean" -> assertTrue(value.isBoolean());
-            case "integer" -> {
-                assertTrue(value.isIntegralNumber());
-                assertTrue(value.longValue() >= schema.path("minimum").asLong(Long.MIN_VALUE));
-                assertTrue(value.longValue() <= schema.path("maximum").asLong(Long.MAX_VALUE));
-            }
-            case "string" -> string(schema, value);
-            default -> fail("Unknown schema " + schema);
-        }
-    }
-
-    private void string(JsonNode schema, JsonNode value) {
-        assertTrue(value.isTextual(), value.toString());
-        String text = value.textValue();
-        int length = text.codePointCount(0, text.length());
-        assertTrue(length >= schema.path("minLength").asInt(0));
-        assertTrue(length <= schema.path("maxLength").asInt(Integer.MAX_VALUE));
-        if (schema.has("pattern")) assertTrue(text.matches(schema.get("pattern").asText()));
-        if ("uuid".equals(schema.path("format").asText())) assertEquals(UUID.fromString(text).toString(), text);
+        var errors = schemas.compile(source).validate(value);
+        assertTrue(errors.isEmpty(), errors::toString);
     }
 
     private void verifyInputs() {

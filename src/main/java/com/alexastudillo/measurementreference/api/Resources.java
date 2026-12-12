@@ -49,7 +49,7 @@ public class Resources {
 
     @GET @Path("quantity-kinds/list")
     public Uni<Response> kinds(@Context UriInfo uri) {
-        return service.kinds(new Inputs(uri.getQueryParameters()).filter()).map(page ->
+        return service.kinds(new Inputs(uri.getQueryParameters()).kindFilter()).map(page ->
             responses.page("QUANTITY_KINDS_LISTED",page,page.items().stream().map(QuantityKind::from).toList()));
     }
 

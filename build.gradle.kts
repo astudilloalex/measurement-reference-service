@@ -19,6 +19,7 @@ dependencies {
         "smallrye-openapi", "smallrye-health").forEach { implementation("io.quarkus:quarkus-$it") }
     testImplementation("io.quarkus:quarkus-junit")
     testImplementation("io.rest-assured:rest-assured")
+    testImplementation("com.networknt:json-schema-validator:2.0.1")
     testImplementation("com.tngtech.archunit:archunit:1.4.1")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

@@ -3,13 +3,17 @@ info:
   title: Measurement Reference
   version: 1.0.0
   description: Private global reference API. A validated Process-Id is echoed on all subsequent responses, including
-    errors.
+    errors. Supply declared query parameters at most once. Other query parameters are ignored. Repeated header lines
+    and duplicate JSON keys are rejected before schema validation. JSON strings must contain valid Unicode scalar
+    values.
 paths:
   /api/v1/measurement-units/resolve:
     get:
       summary: Resolve an exact identifier, including historical spellings
       description: Supply each parameter once. Use CORE and KGM for the preferred kilogram or UCUM_CS and m%2Fs
-        for metre per second. Encode punctuation once. The response preserves the requested spelling.
+        for metre per second. Encode punctuation once. The response preserves the requested spelling. OpenAPI parameters
+        cannot depend on each other. Validate the decoded system and code together against UnitIdentifier as specified
+        by x-query-schema. CORE codes must match ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,15}$. External systems allow punctuation.
       operationId: resolveUnit
       parameters:
       - $ref: '#/components/parameters/ProcessId'
@@ -21,6 +25,7 @@ paths:
           type: string
           minLength: 1
           maxLength: 32
+          pattern: ^(?![\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000])(?![\s\S]*[\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]$)[^\u0000-\u001F\u007F-\u009F\uD800-\uDFFF]+(?![\s\S])
         example: CORE
       - name: code
         in: query
@@ -29,6 +34,7 @@ paths:
           type: string
           minLength: 1
           maxLength: 255
+          pattern: ^(?![\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000])(?![\s\S]*[\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]$)[^\u0000-\u001F\u007F-\u009F\uD800-\uDFFF]+(?![\s\S])
         example: KG
       responses:
         '200':
@@ -65,11 +71,15 @@ paths:
           $ref: '#/components/responses/503'
         '404':
           $ref: '#/components/responses/404'
+      x-query-schema:
+        $ref: '#/components/schemas/UnitIdentifier'
   /api/v1/measurement-units/list:
     get:
       summary: List preferred CORE identifiers
-      description: Return one row per unit, sorted by quantity kind, preferred code and ID. The page offset must
-        fit a signed 32-bit integer. Unknown kinds and pages beyond the last return empty arrays.
+      description: "Return one row per unit, sorted by quantity kind, preferred code and ID. The page offset must\
+        \ fit a signed 32-bit integer. Unknown kinds and pages beyond the last return empty arrays. Send page and\
+        \ limit as one to ten decimal digits. The constraint page \xD7 limit \u2264 2147483647 spans parameters\
+        \ and is checked after decoding. Use exactly true or false for isActive."
       operationId: listUnits
       parameters:
       - $ref: '#/components/parameters/ProcessId'
@@ -99,7 +109,7 @@ paths:
           type: string
           minLength: 1
           maxLength: 64
-          pattern: ^[A-Z][A-Z0-9_]*$
+          pattern: ^[A-Z][A-Z0-9_]*(?![\s\S])
         example: MASS
       - name: isActive
         in: query
@@ -147,7 +157,9 @@ paths:
   /api/v1/quantity-kinds/list:
     get:
       summary: List semantic quantity kinds
-      description: Pages start at zero. Sort by code then ID. The page offset must fit a signed 32-bit integer.
+      description: "Pages start at zero. Sort by code then ID. The page offset must fit a signed 32-bit integer.\
+        \ Send page and limit as one to ten decimal digits. The constraint page \xD7 limit \u2264 2147483647 spans\
+        \ parameters and is checked after decoding."
       operationId: listQuantityKinds
       parameters:
       - $ref: '#/components/parameters/ProcessId'
@@ -340,7 +352,7 @@ components:
       schema:
         type: string
         format: uuid
-        pattern: ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$
+        pattern: ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?![\s\S])
       example: 01234567-89ab-4cde-8abc-0123456789ab
       description: Exactly one lowercase UUID supplied by trusted ingress.
     UserId:
@@ -351,6 +363,7 @@ components:
         type: string
         minLength: 1
         maxLength: 128
+        pattern: ^(?![\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]*$)[^,\u0000-\u001F\u007F-\u009F\uD800-\uDFFF]+(?![\s\S])
       example: test-actor
       description: Exactly one nonblank verified actor. No control characters or folded duplicates.
   responses:
@@ -359,7 +372,16 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            allOf:
+            - $ref: '#/components/schemas/Error'
+            - properties:
+                status:
+                  const: 400
+                code:
+                  enum:
+                  - validation-error
+                  - process-id-invalid
+                  - user-id-invalid
           example:
             status: 400
             code: validation-error
@@ -377,7 +399,14 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            allOf:
+            - $ref: '#/components/schemas/Error'
+            - properties:
+                status:
+                  const: 404
+                code:
+                  enum:
+                  - UNKNOWN_UNIT
           example:
             status: 404
             code: UNKNOWN_UNIT
@@ -392,7 +421,14 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            allOf:
+            - $ref: '#/components/schemas/Error'
+            - properties:
+                status:
+                  const: 405
+                code:
+                  enum:
+                  - METHOD_NOT_ALLOWED
           example:
             status: 405
             code: METHOD_NOT_ALLOWED
@@ -407,7 +443,14 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            allOf:
+            - $ref: '#/components/schemas/Error'
+            - properties:
+                status:
+                  const: 415
+                code:
+                  enum:
+                  - UNSUPPORTED_MEDIA_TYPE
           example:
             status: 415
             code: UNSUPPORTED_MEDIA_TYPE
@@ -422,7 +465,18 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            allOf:
+            - $ref: '#/components/schemas/Error'
+            - properties:
+                status:
+                  const: 422
+                code:
+                  enum:
+                  - INACTIVE_UNIT
+                  - INCOMPATIBLE_QUANTITY_KINDS
+                  - UNSUPPORTED_CONVERSION
+                  - VALUE_OUT_OF_RANGE
+                  - ROUNDING_REQUIRED
           example:
             status: 422
             code: INACTIVE_UNIT
@@ -437,7 +491,14 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            allOf:
+            - $ref: '#/components/schemas/Error'
+            - properties:
+                status:
+                  const: 500
+                code:
+                  enum:
+                  - INTERNAL_ERROR
           example:
             status: 500
             code: INTERNAL_ERROR
@@ -452,7 +513,14 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            allOf:
+            - $ref: '#/components/schemas/Error'
+            - properties:
+                status:
+                  const: 503
+                code:
+                  enum:
+                  - REFERENCE_STORE_UNAVAILABLE
           example:
             status: 503
             code: REFERENCE_STORE_UNAVAILABLE
@@ -473,12 +541,17 @@ components:
           type: string
           minLength: 1
           maxLength: 32
+          pattern: ^(?![\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000])(?![\s\S]*[\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]$)[^\u0000-\u001F\u007F-\u009F\uD800-\uDFFF]+(?![\s\S])
         code:
           type: string
           minLength: 1
           maxLength: 255
+          pattern: ^(?![\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000])(?![\s\S]*[\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]$)[^\u0000-\u001F\u007F-\u009F\uD800-\uDFFF]+(?![\s\S])
       description: Case sensitive. CORE must match ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,15}$. External codes preserve punctuation.
         No control characters or surrounding whitespace.
+      additionalProperties: false
+      allOf:
+      - $ref: '#/components/schemas/CoreSpelling'
     QuantityKind:
       type: object
       required:
@@ -491,15 +564,14 @@ components:
           type: string
           minLength: 1
           maxLength: 64
-          pattern: ^[A-Z][A-Z0-9_]*$
+          pattern: ^[A-Z][A-Z0-9_]*(?![\s\S])
         name:
           type: string
         requiresValueType:
           type: boolean
         referenceCoreCode:
-          type: string
-          minLength: 1
-          maxLength: 16
+          $ref: '#/components/schemas/CoreCode'
+      additionalProperties: false
     ResolvedUnit:
       type: object
       required:
@@ -513,14 +585,12 @@ components:
         identifier:
           $ref: '#/components/schemas/UnitIdentifier'
         preferredCoreCode:
-          type: string
-          minLength: 1
-          maxLength: 16
+          $ref: '#/components/schemas/CoreCode'
         quantityKind:
           type: string
           minLength: 1
           maxLength: 64
-          pattern: ^[A-Z][A-Z0-9_]*$
+          pattern: ^[A-Z][A-Z0-9_]*(?![\s\S])
         active:
           type: boolean
           description: Both the requested spelling and the underlying unit are active.
@@ -531,6 +601,7 @@ components:
         conversionAvailable:
           type: boolean
           description: Active and backed by an effective conversion rule.
+      additionalProperties: false
     BatchRequest:
       type: object
       required:
@@ -545,20 +616,20 @@ components:
             - code
             properties:
               system:
-                type: string
-                minLength: 1
-                maxLength: 32
+                $ref: '#/components/schemas/UnitIdentifier/properties/system'
               code:
-                type: string
-                minLength: 1
-                maxLength: 255
+                $ref: '#/components/schemas/UnitIdentifier/properties/code'
               expectedQuantityKind:
                 type: string
                 minLength: 1
                 maxLength: 64
-                pattern: ^[A-Z][A-Z0-9_]*$
+                pattern: ^[A-Z][A-Z0-9_]*(?![\s\S])
+            additionalProperties: false
+            allOf:
+            - $ref: '#/components/schemas/CoreSpelling'
           minItems: 1
           maxItems: 100
+      additionalProperties: false
     ValidationResult:
       type: object
       required:
@@ -580,14 +651,12 @@ components:
               identifier:
                 $ref: '#/components/schemas/UnitIdentifier'
               preferredCoreCode:
-                type: string
-                minLength: 1
-                maxLength: 16
+                $ref: '#/components/schemas/CoreCode'
               quantityKind:
                 type: string
                 minLength: 1
                 maxLength: 64
-                pattern: ^[A-Z][A-Z0-9_]*$
+                pattern: ^[A-Z][A-Z0-9_]*(?![\s\S])
               active:
                 type: boolean
               index:
@@ -602,8 +671,10 @@ components:
                 - UNKNOWN_UNIT
                 - INACTIVE_UNIT
                 - QUANTITY_KIND_MISMATCH
+            additionalProperties: false
           minItems: 1
           maxItems: 100
+      additionalProperties: false
     ConversionRequest:
       type: object
       required:
@@ -617,7 +688,7 @@ components:
           type: string
           minLength: 1
           maxLength: 62
-          pattern: ^-?(?=[0-9]{1,60}$|[0-9.]{3,61}$)[0-9]{1,60}([.][0-9]{1,30})?$
+          pattern: ^-?(?=[0-9]{1,60}$|[0-9.]{3,61}$)[0-9]{1,60}([.][0-9]{1,30})?(?![\s\S])
           description: At most 60 digits including up to 30 fractional digits. No exponent.
         from:
           $ref: '#/components/schemas/UnitIdentifier'
@@ -627,6 +698,8 @@ components:
           type: integer
           minimum: 0
           maximum: 30
+          description: Send a JSON integer token, without a fraction or exponent. JSON Schema treats 2.0 and 2 as
+            the same integer, but the service checks the token before conversion.
         roundingMode:
           type: string
           enum:
@@ -642,13 +715,16 @@ components:
           type: string
           minLength: 1
           maxLength: 64
-          pattern: ^[A-Z][A-Z0-9_]*$
+          pattern: ^[A-Z][A-Z0-9_]*(?![\s\S])
         valueType:
           type: string
           enum:
           - POINT
           - INTERVAL
           description: Required only for temperature. 20 CEL to FAH gives 68 as POINT or 36 as INTERVAL.
+      additionalProperties: false
+      description: Only the declared properties are accepted. The server selects both revisions and the effective
+        instant. Do not send asOf, sourceRuleId or targetRuleId, even as null.
     ConversionResult:
       type: object
       required:
@@ -661,14 +737,14 @@ components:
       properties:
         value:
           type: string
-          pattern: ^-?[0-9]+([.][0-9]{1,30})?$
+          pattern: ^-?[0-9]+([.][0-9]{1,30})?(?![\s\S])
         unit:
           $ref: '#/components/schemas/UnitIdentifier'
         quantityKind:
           type: string
           minLength: 1
           maxLength: 64
-          pattern: ^[A-Z][A-Z0-9_]*$
+          pattern: ^[A-Z][A-Z0-9_]*(?![\s\S])
         rounded:
           type: boolean
           description: True only when the requested scale changes the exact value. Padding zeros is exact.
@@ -678,6 +754,7 @@ components:
         targetRuleId:
           type: string
           format: uuid
+      additionalProperties: false
     Error:
       type: object
       required:
@@ -722,6 +799,8 @@ components:
                 type: string
               code:
                 type: string
+            additionalProperties: false
+      additionalProperties: false
     resolveUnitResponse:
       type: object
       required:
@@ -740,6 +819,7 @@ components:
           - MEASUREMENT_UNIT_RESOLVED
         data:
           $ref: '#/components/schemas/ResolvedUnit'
+      additionalProperties: false
     listUnitsResponse:
       type: object
       required:
@@ -772,6 +852,7 @@ components:
         numberOfElements:
           type: integer
           minimum: 0
+      additionalProperties: false
     listQuantityKindsResponse:
       type: object
       required:
@@ -804,6 +885,7 @@ components:
         numberOfElements:
           type: integer
           minimum: 0
+      additionalProperties: false
     validateUnitsResponse:
       type: object
       required:
@@ -822,6 +904,7 @@ components:
           - MEASUREMENT_UNITS_VALIDATED
         data:
           $ref: '#/components/schemas/ValidationResult'
+      additionalProperties: false
     convertMeasurementResponse:
       type: object
       required:
@@ -840,3 +923,20 @@ components:
           - MEASUREMENT_CONVERTED
         data:
           $ref: '#/components/schemas/ConversionResult'
+      additionalProperties: false
+    CoreCode:
+      type: string
+      minLength: 1
+      maxLength: 16
+      pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,15}(?![\s\S])
+    CoreSpelling:
+      if:
+        properties:
+          system:
+            const: CORE
+        required:
+        - system
+      then:
+        properties:
+          code:
+            $ref: '#/components/schemas/CoreCode'

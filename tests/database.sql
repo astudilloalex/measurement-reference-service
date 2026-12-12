@@ -39,6 +39,60 @@ BEGIN
         END;
     END LOOP;
 END $$;
+-- Exercise direct assignments with no helper. Fahrenheit accepts signed offsets,
+-- so a nonzero offset cannot be rejected by the unrelated semantic guard.
+DO $$
+DECLARE
+    fahrenheit uuid;
+    bad record;
+    accepted text[] := '{}';
+BEGIN
+    SELECT unit_id INTO STRICT fahrenheit FROM unit_codes WHERE code_system='CORE' AND code='FAH';
+    FOR bad IN SELECT * FROM (VALUES
+        ('fractional A', 1.5, 0, 1),
+        ('fractional B', 1, -0.25, 1),
+        ('fractional D', 1, 0, 1.1),
+        ('fine fraction', 1, 1e-90, 1),
+        ('oversized A', 1e60, 0, 1),
+        ('oversized B', 1, -1e60, 1),
+        ('oversized D', 1, 0, 1e60),
+        ('infinite A', 'Infinity'::numeric, 0, 1),
+        ('infinite B', 1, '-Infinity'::numeric, 1),
+        ('undefined D', 1, 0, 'NaN'::numeric)
+    ) AS cases(label, a, b, d)
+    LOOP
+        BEGIN
+            INSERT INTO unit_conversion_rules(unit_id,valid_from,multiplier_numerator,
+                                              offset_numerator,denominator,source_reference,created_at,created_by)
+            VALUES (fahrenheit,now()+interval '2 days',bad.a,bad.b,bad.d,'fixture',now(),'test');
+            -- Undo even an incorrectly accepted row before testing the next case.
+            RAISE EXCEPTION USING ERRCODE='PT001';
+        EXCEPTION
+            WHEN SQLSTATE 'PT001' THEN accepted := array_append(accepted, bad.label);
+            WHEN check_violation THEN NULL;
+        END;
+    END LOOP;
+    ASSERT cardinality(accepted)=0, 'Invalid coefficients accepted: ' || array_to_string(accepted, ', ');
+END $$;
+-- Confirm all three columns preserve the full 60-digit integer range.
+DO $$
+DECLARE
+    edge numeric := repeat('9',60)::numeric;
+    stored unit_conversion_rules%ROWTYPE;
+BEGIN
+    ASSERT (SELECT count(*)=3 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='unit_conversion_rules'
+            AND column_name IN ('multiplier_numerator','offset_numerator','denominator')
+            AND data_type='numeric' AND numeric_scale IS NULL AND numeric_precision IS NULL),
+           'Fixed numeric scale still coerces coefficients';
+    INSERT INTO unit_conversion_rules(unit_id,valid_from,multiplier_numerator,
+                                      offset_numerator,denominator,source_reference,created_at,created_by)
+    SELECT unit_id,now()+interval '2 days',edge,-edge,edge,'fixture',now(),'test'
+    FROM unit_codes WHERE code_system='CORE' AND code='FAH'
+    RETURNING * INTO STRICT stored;
+    ASSERT (stored.multiplier_numerator,stored.offset_numerator,stored.denominator) = (edge,-edge,edge);
+END $$;
+
 -- Check the effective interval with both revisions present in the same snapshot.
 DO $$
 DECLARE

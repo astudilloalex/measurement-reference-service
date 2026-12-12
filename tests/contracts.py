@@ -16,6 +16,37 @@ def schema(sql):
 
 
 class Contracts(unittest.TestCase):
+    def test_coefficient_migration(self):
+        from hashlib import sha256
+        pinned = {
+            "V1__create_measurement_reference.sql": "123163c7fcfc9def7959271d00f50c59cd3292a91d29f970ad69787160eab965",
+            "V2__publish_catalog.sql": "ecc92d7e5d3d4dadf30d58f48399434ecc8b479605ed153039c984b2cbd260bc",
+        }
+        for filename, digest in pinned.items():
+            self.assertEqual(digest, sha256((migrations / filename).read_bytes()).hexdigest())
+        upgrade = migrations / "V3__protect_exact_coefficients.sql"
+        self.assertTrue(upgrade.exists(), "Cannot enforce exact future revisions on V2")
+        sql = upgrade.read_text()
+        self.assertNotIn("numeric(60,0)", sql)
+        for column in ("multiplier_numerator", "offset_numerator", "denominator"):
+            self.assertIn(f"ALTER COLUMN {column} TYPE numeric", sql)
+            self.assertIn(f"{column} = trunc({column}) AND abs({column}) < 1e60", sql)
+
+    def test_exact_coefficient_model(self):
+        model = Path("docs/catalog.dbml").read_text()
+        for column in ("multiplier_numerator", "offset_numerator", "denominator"):
+            self.assertIn(f"  {column} numeric [not null", model)
+            self.assertIn(f"{column} = trunc({column}) AND abs({column}) < 1e60", model)
+
+    def test_upgrade_checks(self):
+        script = Path("scripts/postgres.sh").read_text()
+        self.assertIn("MIGRATION_TARGET=2 ./gradlew migrate", script)
+        self.assertIn('cmp "$tmp/v2" "$tmp/base"', script)
+        self.assertIn('cmp "$tmp/history" "$tmp/history-after"', script)
+        for field in ("multiplier", "offset", "denominator"):
+            self.assertIn(f"reject_revision fractional_{field}", script)
+            self.assertIn(f"reject_revision oversized_{field}", script)
+
     def test_schema(self):
         path = migrations / "V1__create_measurement_reference.sql"
         self.assertTrue(path.exists(), "Missing reference schema")
@@ -32,11 +63,17 @@ class Contracts(unittest.TestCase):
         self.assertTrue(path.exists(), "Missing database model")
         model = path.read_text()
         sql = (migrations / "V1__create_measurement_reference.sql").read_text()
+        # Resolve the original column declarations through the V3 type changes.
+        changes = (migrations / "V3__protect_exact_coefficients.sql").read_text()
+        for name in re.findall(r"ALTER COLUMN (\w+) TYPE numeric,", changes):
+            original = f"{name} numeric(60,0)"
+            self.assertEqual(1, sql.count(original))
+            sql = sql.replace(original, f"{name} numeric")
         tables = re.findall(r'CREATE TABLE (\w+) \((.*?)\n\);', sql, re.S)
         self.assertEqual(len(tables), model.count("Table "))
         for table, body in tables:
             block = model.split("Table " + table + " {")[1].split("\n}")[0]
-            for name, kind in re.findall(r'(\w+) (uuid|boolean|text|timestamptz|varchar\(\d+\)|numeric\(60,0\))(?= )', body):
+            for name, kind in re.findall(r'(\w+) (uuid|boolean|text|timestamptz|varchar\(\d+\)|numeric(?:\(60,0\))?)(?= )', body):
                 self.assertIn(f"  {name} {kind}", block)
         self.assertEqual(3, model.count("[update: restrict, delete: restrict]"))
 

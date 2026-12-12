@@ -55,6 +55,11 @@ SQL
 # Exercise both the upgrade and a clean install with the complete history.
 MIGRATION_TARGET=1 ./gradlew migrate
 [[ $(sql measurement_reader -c 'SELECT count(*) FROM quantity_kinds') == 0 ]]
+MIGRATION_TARGET=2 ./gradlew migrate
+snapshot measurement >"$tmp/v2"
+MIGRATION_TARGET=3 ./gradlew migrate
+snapshot measurement >"$tmp/base"
+cmp "$tmp/v2" "$tmp/base"
 ./gradlew migrate
 ./gradlew migrate
 snapshot measurement >"$tmp/base"
@@ -70,6 +75,40 @@ docker exec -i "$db" pg_restore -U postgres --exit-on-error -d restored <"$tmp/b
 snapshot restored >"$tmp/restored"
 cmp "$tmp/base" "$tmp/restored"
 docker exec "$db" psql -XqAt -v ON_ERROR_STOP=1 -U measurement_owner restored -c 'SELECT validate_catalog()'
+
+# A future migration first makes a legitimate change, then tries to publish
+# an invalid revision without check_coefficient(). Both writes must roll back.
+reject_revision() {
+    local name=$1 factors=$2 expected=$3
+    cat > "$tmp/future/V999999__invalid_revision.sql" <<SQL
+UPDATE measurement_units SET name='rollback sentinel' WHERE NOT is_reference;
+INSERT INTO unit_conversion_rules (unit_id,valid_from,multiplier_numerator,
+    offset_numerator,denominator,source_reference,created_at,created_by)
+SELECT unit_id,now()+interval '1 day',$factors,'fixture',now(),'test'
+FROM unit_codes WHERE code_system='CORE' AND code='FAH';
+SQL
+    if MIGRATION_DIR="$tmp/future" ./gradlew migrate > "$tmp/rejection" 2>&1; then
+        echo "Unexpectedly committed invalid future revision: $name" >&2
+        return 1
+    fi
+    grep -Fq "$expected" "$tmp/rejection" || { cat "$tmp/rejection" >&2; return 1; }
+    snapshot measurement >"$tmp/actual"
+    cmp "$tmp/base" "$tmp/actual"
+    sql measurement_owner -c 'SELECT * FROM flyway_schema_history ORDER BY installed_rank' >"$tmp/history-after"
+    cmp "$tmp/history" "$tmp/history-after"
+    echo "Rejected $name and verified rollback"
+}
+
+cp -r src/main/resources/db/migration "$tmp/future"
+sql measurement_owner -c 'SELECT * FROM flyway_schema_history ORDER BY installed_rank' >"$tmp/history"
+reject_revision fractional_multiplier '1.5, 0, 1' exact_multiplier
+reject_revision fractional_offset '1, -0.25, 1' exact_offset
+reject_revision fractional_denominator '1, 0, 1.1' exact_denominator
+reject_revision oversized_multiplier '1e60, 0, 1' exact_multiplier
+reject_revision oversized_offset '1, -1e60, 1' exact_offset
+reject_revision oversized_denominator '1, 0, 1e60' exact_denominator
+reject_revision bypass_expression '1, 1 / 8::numeric, 1' exact_offset
+reject_revision invalid_future_revision '1, 0, 0' unit_conversion_rules_denominator_check
 
 cp -r src/main/resources/db/migration "$tmp/sql"
 echo '-- changed' >> "$tmp"/sql/V1*

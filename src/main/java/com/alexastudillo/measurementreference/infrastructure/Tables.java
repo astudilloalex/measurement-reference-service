@@ -43,9 +43,9 @@ final class Tables {
     static class Rule extends Identity {
         UUID unitId;
         Instant validFrom;
-        @Column(precision=60,scale=0) BigInteger multiplierNumerator;
-        @Column(precision=60,scale=0) BigInteger offsetNumerator;
-        @Column(precision=60,scale=0) BigInteger denominator;
+        @Column(columnDefinition="numeric") BigInteger multiplierNumerator;
+        @Column(columnDefinition="numeric") BigInteger offsetNumerator;
+        @Column(columnDefinition="numeric") BigInteger denominator;
         String sourceReference;
     }
 }

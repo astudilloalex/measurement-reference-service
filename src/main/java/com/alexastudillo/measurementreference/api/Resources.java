@@ -54,4 +54,19 @@ public class Resources {
         return service.store().kinds(new Inputs(uri.getQueryParameters()).filter()).map(page ->
             responses.page("QUANTITY_KINDS_LISTED",page,page.items().stream().map(QuantityKind::from).toList()));
     }
+
+    @POST @Path("measurement-units/validate") @Consumes(MediaType.APPLICATION_JSON)
+    public Uni<Response> validate(String input) {
+        return service.validate(Inputs.items(parse(input))).map(batch -> responses.ok("MEASUREMENT_UNITS_VALIDATED",batch));
+    }
+
+    private JsonNode parse(String input) {
+        if (input == null) throw Problem.invalid("body");
+        try {
+            var node = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readTree(input);
+            if (node == null || !node.isObject()) throw Problem.invalid("body");
+            return node;
+        } catch (java.io.IOException e) { throw Problem.invalid("body"); }
+    }
 }

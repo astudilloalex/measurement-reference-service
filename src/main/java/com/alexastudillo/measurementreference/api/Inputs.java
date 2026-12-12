@@ -39,4 +39,32 @@ final class Inputs {
         if (value!=null && !value.matches("[A-Z][A-Z0-9_]{0,63}")) throw Problem.invalid(field);
         return value;
     }
+
+    static Identifier key(JsonNode object,String prefix) {
+        try { return new Identifier(text(object,"system"),text(object,"code")); }
+        catch (Problem ex) { throw Problem.invalid(prefix+ex.field); }
+    }
+
+    static String text(JsonNode node,String field) {
+        return node.path(field).textValue();
+    }
+
+    private static String optional(JsonNode node, String name, String prefix) {
+        if (!node.has(name)) return null;
+        if (!node.get(name).isTextual()) throw Problem.invalid(prefix+name);
+        return text(node,name);
+    }
+
+    private static String expected(JsonNode node,String prefix) {
+        return kind(optional(node,"expectedQuantityKind",prefix),prefix+"expectedQuantityKind");
+    }
+
+    static List<Measurements.Item> items(JsonNode body) {
+        var items=body.path("items");
+        if (!items.isArray() || items.isEmpty() || items.size()>100) throw Problem.invalid("items");
+        return IntStream.range(0,items.size()).mapToObj(i -> {
+            String prefix = "items["+i+"].";
+            return new Measurements.Item(key(items.get(i),prefix),expected(items.get(i),prefix));
+        }).toList();
+    }
 }

@@ -21,4 +21,25 @@ public record Measurements(Store store, Clock clock) {
             return found.get(key);
         });
     }
+
+    public Uni<Batch> validate(List<Item> items) {
+        if (items.isEmpty() || items.size() > 100) throw Problem.invalid("items");
+        var keys = items.stream().map(Item::identifier).collect(Collectors.toUnmodifiableSet());
+        return store.lookup(keys,now()).map(found -> {
+            var results = IntStream.range(0,items.size())
+                .mapToObj(i -> check(i,items.get(i),found.get(items.get(i).identifier()))).toList();
+            return new Batch(results.stream().allMatch(Check::valid),results);
+        });
+    }
+
+    private Check check(int index, Item item, Entry entry) {
+        if (entry == null) return new Check(index,item.identifier(),false,"UNKNOWN_UNIT",null,null,null);
+        var unit = entry.unit();
+        var kind = unit.kind().code();
+        String outcome = "VALID";
+        if (!entry.active()) outcome = "INACTIVE_UNIT";
+        else if (item.expectedQuantityKind() != null && !kind.equals(item.expectedQuantityKind()))
+            outcome = "QUANTITY_KIND_MISMATCH";
+        return new Check(index,item.identifier(),outcome.equals("VALID"),outcome,kind,unit.preferredCoreCode(),entry.active());
+    }
 }

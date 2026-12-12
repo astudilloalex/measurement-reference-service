@@ -1,0 +1,75 @@
+// PostgreSQL 19. Flyway owns the physical DDL and checks, including partial indexes.
+// All published identities are permanent. Audit actors, names, codes and sources must be nonblank.
+Table quantity_kinds {
+  id uuid [pk, default: `uuidv7()`]
+  code varchar(64) [unique, not null, note: 'Uppercase semantic key']
+  name varchar(150) [not null]
+  requires_value_type boolean [not null, default: false]
+  created_at timestamptz [not null]
+  created_by varchar(255) [not null]
+  updated_at timestamptz [not null]
+  updated_by varchar(255) [not null]
+}
+
+Table measurement_units {
+  id uuid [pk, default: `uuidv7()`]
+  quantity_kind_id uuid [not null]
+  name varchar(150) [not null]
+  symbol varchar(64)
+  is_reference boolean [not null, default: false, note: 'Partial unique index on quantity_kind_id WHERE is_reference. The reference is active and immutable.']
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null]
+  created_by varchar(255) [not null]
+  updated_at timestamptz [not null]
+  updated_by varchar(255) [not null]
+
+  indexes {
+    (quantity_kind_id, is_active, id) [name: 'units_page']
+  }
+}
+
+Table unit_codes {
+  id uuid [pk, default: `uuidv7()`]
+  unit_id uuid [not null]
+  code_system varchar(32) [not null]
+  code varchar(255) [not null, note: 'Case-sensitive, immutable spelling. CORE uses a restricted 16-character grammar.']
+  is_preferred boolean [not null, default: false, note: 'Partial unique index on (unit_id, code_system) WHERE is_preferred. Each active unit requires an active preferred CORE identifier.']
+  is_active boolean [not null, default: true]
+  source_reference text [not null]
+  created_at timestamptz [not null]
+  created_by varchar(255) [not null]
+  updated_at timestamptz [not null]
+  updated_by varchar(255) [not null]
+
+  indexes {
+    (code_system, code) [unique]
+    (unit_id, code_system) [name: 'code_by_unit']
+  }
+}
+
+Table unit_conversion_rules {
+  id uuid [pk, default: `uuidv7()`]
+  unit_id uuid [not null]
+  valid_from timestamptz [not null, note: 'Inclusive, append-only effective instant']
+  multiplier_numerator numeric [not null, note: 'Positive A']
+  offset_numerator numeric [not null, default: 0, note: 'B may be nonzero only for kinds requiring a value type']
+  denominator numeric [not null, note: 'Positive D']
+  source_reference text [not null]
+  created_at timestamptz [not null]
+  created_by varchar(255) [not null]
+
+  checks {
+    `multiplier_numerator = trunc(multiplier_numerator) AND abs(multiplier_numerator) < 1e60` [name: 'exact_multiplier']
+    `offset_numerator = trunc(offset_numerator) AND abs(offset_numerator) < 1e60` [name: 'exact_offset']
+    `denominator = trunc(denominator) AND abs(denominator) < 1e60` [name: 'exact_denominator']
+  }
+
+  indexes {
+    (unit_id, valid_from) [unique]
+  }
+  Note: 'Exact reference transform (A × value + B) / D. A reference unit requires (1, 0, 1).'
+}
+
+Ref: measurement_units.quantity_kind_id > quantity_kinds.id [update: restrict, delete: restrict]
+Ref: unit_codes.unit_id > measurement_units.id [update: restrict, delete: restrict]
+Ref: unit_conversion_rules.unit_id > measurement_units.id [update: restrict, delete: restrict]

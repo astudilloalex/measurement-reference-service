@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+set -euo pipefail
+tmp=$(mktemp -d)
+owned_db=
+app=
+unset MIGRATION_DIR MIGRATION_TARGET
+
+cleanup() {
+    if [[ -n ${app:-} ]]; then kill "$app" 2>/dev/null || true; fi
+    if [[ -n $owned_db ]]; then docker rm -f "$owned_db" >/dev/null; fi
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+DATABASE_PASSWORD=$(openssl rand -hex 16)
+MIGRATION_PASSWORD=$(openssl rand -hex 16)
+export DATABASE_PASSWORD MIGRATION_PASSWORD
+if [[ -n ${CI_POSTGRES_CONTAINER:-} ]]; then
+    # Only use a CI-owned, labelled, disposable service. The runner removes it after this job.
+    [[ ${CI:-} == true && $CI_POSTGRES_CONTAINER =~ ^[a-f0-9]{12,64}$ ]] || exit 2
+    db=$CI_POSTGRES_CONTAINER
+    label=$(docker inspect --format '{{ index .Config.Labels "measurement.disposable" }}' "$db")
+    [[ $label == yes ]] || exit 2
+else
+    owned_db=$(docker run --rm -d --label measurement.disposable=yes \
+        -e POSTGRES_PASSWORD="$(openssl rand -hex 16)" -p 127.0.0.1::5432 \
+        postgres:19 -c shared_preload_libraries=pg_stat_statements)
+    db=$owned_db
+fi
+port=$(docker port "$db" 5432/tcp | sed -n 's/^127[.]0[.]0[.]1://p')
+[[ $port =~ ^[0-9]+$ ]] || exit 2
+export MIGRATION_URL=jdbc:postgresql://127.0.0.1:$port/measurement DATABASE_URL=postgresql://127.0.0.1:$port/measurement
+for i in {1..60}; do
+    if docker exec "$db" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+    sleep 1
+done
+# Reject reused databases, uninstrumented instances and incompatible server versions.
+[[ $(docker exec "$db" psql -U postgres -XqAt -c "
+    SELECT current_setting('server_version_num')::integer / 10000 = 19
+        AND current_setting('shared_preload_libraries') LIKE '%pg_stat_statements%'
+        AND NOT EXISTS (SELECT FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres')
+        AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('measurement_owner','measurement_reader'))") == t ]]
+for i in 1 2; do
+    docker exec -i -e MIGRATION_PASSWORD -e DATABASE_PASSWORD "$db" psql -U postgres <deploy/provision.sql
+done
+sql() { docker exec -i "$db" psql -XqAt -v ON_ERROR_STOP=1 -U "$1" measurement "${@:2}"; }
+snapshot() {
+    docker exec -i "$db" psql -XqAt -v ON_ERROR_STOP=1 -U measurement_reader "$1" <<'SQL'
+SELECT * FROM quantity_kinds ORDER BY id;
+SELECT * FROM measurement_units ORDER BY id;
+SELECT * FROM unit_codes ORDER BY id;
+SELECT * FROM unit_conversion_rules ORDER BY id;
+SQL
+}
+
+# Exercise both the upgrade and a clean install with the complete history.
+MIGRATION_TARGET=1 ./gradlew migrate
+[[ $(sql measurement_reader -c 'SELECT count(*) FROM quantity_kinds') == 0 ]]
+MIGRATION_TARGET=2 ./gradlew migrate
+snapshot measurement >"$tmp/v2"
+MIGRATION_TARGET=3 ./gradlew migrate
+snapshot measurement >"$tmp/base"
+cmp "$tmp/v2" "$tmp/base"
+./gradlew migrate
+./gradlew migrate
+snapshot measurement >"$tmp/base"
+docker exec "$db" createdb -U postgres -O measurement_owner fresh
+MIGRATION_URL="${MIGRATION_URL%/*}/fresh" ./gradlew migrate
+snapshot fresh >"$tmp/fresh"
+cmp "$tmp/base" "$tmp/fresh"
+
+# Restore into a new empty logical database on our disposable PostgreSQL server.
+docker exec "$db" pg_dump -U measurement_owner -Fc measurement >"$tmp/backup"
+docker exec "$db" createdb -U postgres -O measurement_owner restored
+docker exec -i "$db" pg_restore -U postgres --exit-on-error -d restored <"$tmp/backup"
+snapshot restored >"$tmp/restored"
+cmp "$tmp/base" "$tmp/restored"
+docker exec "$db" psql -XqAt -v ON_ERROR_STOP=1 -U measurement_owner restored -c 'SELECT validate_catalog()'
+
+# A future migration first makes a legitimate change, then tries to publish
+# an invalid revision without check_coefficient(). Both writes must roll back.
+reject_revision() {
+    local name=$1 factors=$2 expected=$3
+    cat > "$tmp/future/V999999__invalid_revision.sql" <<SQL
+UPDATE measurement_units SET name='rollback sentinel' WHERE NOT is_reference;
+INSERT INTO unit_conversion_rules (unit_id,valid_from,multiplier_numerator,
+    offset_numerator,denominator,source_reference,created_at,created_by)
+SELECT unit_id,now()+interval '1 day',$factors,'fixture',now(),'test'
+FROM unit_codes WHERE code_system='CORE' AND code='FAH';
+SQL
+    if MIGRATION_DIR="$tmp/future" ./gradlew migrate > "$tmp/rejection" 2>&1; then
+        echo "Unexpectedly committed invalid future revision: $name" >&2
+        return 1
+    fi
+    grep -Fq "$expected" "$tmp/rejection" || { cat "$tmp/rejection" >&2; return 1; }
+    snapshot measurement >"$tmp/actual"
+    cmp "$tmp/base" "$tmp/actual"
+    sql measurement_owner -c 'SELECT * FROM flyway_schema_history ORDER BY installed_rank' >"$tmp/history-after"
+    cmp "$tmp/history" "$tmp/history-after"
+    echo "Rejected $name and verified rollback"
+}
+
+cp -r src/main/resources/db/migration "$tmp/future"
+sql measurement_owner -c 'SELECT * FROM flyway_schema_history ORDER BY installed_rank' >"$tmp/history"
+reject_revision fractional_multiplier '1.5, 0, 1' exact_multiplier
+reject_revision fractional_offset '1, -0.25, 1' exact_offset
+reject_revision fractional_denominator '1, 0, 1.1' exact_denominator
+reject_revision oversized_multiplier '1e60, 0, 1' exact_multiplier
+reject_revision oversized_offset '1, -1e60, 1' exact_offset
+reject_revision oversized_denominator '1, 0, 1e60' exact_denominator
+reject_revision bypass_expression '1, 1 / 8::numeric, 1' exact_offset
+reject_revision invalid_future_revision '1, 0, 0' unit_conversion_rules_denominator_check
+
+cp -r src/main/resources/db/migration "$tmp/sql"
+echo '-- changed' >> "$tmp"/sql/V1*
+if MIGRATION_DIR="$tmp/sql" ./gradlew migrate > "$tmp/validation" 2>&1; then exit 1; fi
+grep -i 'checksum mismatch' "$tmp/validation"
+sql measurement_owner <tests/database.sql
+sql measurement_reader -c 'SELECT count(*) FROM measurement_units'
+for query in 'UPDATE measurement_units SET name=name' 'CREATE TABLE public.denied(id int)' \
+             'SELECT * FROM external_fixture.protected' 'SELECT * FROM flyway_schema_history' \
+             'CREATE TEMP TABLE denied(id int)'; do
+    if sql measurement_reader -c "$query" 2>"$tmp/err"; then exit 1; fi
+    grep 'permission denied' "$tmp/err"
+done
+sql postgres -c "CREATE EXTENSION pg_stat_statements"
+unset MIGRATION_PASSWORD MIGRATION_URL
+export SERVICE_PORT=${SMOKE_PORT:-18083} MANAGEMENT_PORT=${SMOKE_MANAGEMENT_PORT:-19083}
+export QUARKUS_HTTP_PORT=$SERVICE_PORT QUARKUS_MANAGEMENT_PORT=$MANAGEMENT_PORT
+export QUARKUS_HTTP_HOST=127.0.0.1 QUARKUS_MANAGEMENT_HOST=127.0.0.1
+if [[ ${NATIVE_SMOKE:-false} = true ]]; then
+    build/*-runner >"$tmp/app.log" 2>&1 &
+else
+    ./gradlew quarkusBuild
+    java -jar build/quarkus-app/quarkus-run.jar >"$tmp/app.log" 2>&1 &
+fi
+app=$!
+trap 'cat "$tmp/app.log" >&2' ERR
+for i in {1..50}; do
+    kill -0 "$app"
+    if curl -fs "http://127.0.0.1:$MANAGEMENT_PORT/q/health/live" >/dev/null; then break; fi
+    sleep 1
+done
+curl -f "http://127.0.0.1:$MANAGEMENT_PORT/q/health/ready"
+./gradlew integrationTest
+snapshot measurement >"$tmp/after"
+cmp "$tmp/base" "$tmp/after"
+python3 tests/packaged.py "$db"
+grep -q 'HTTP cancelled method=GET durationMs=' "$tmp/app.log"

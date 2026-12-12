@@ -1,5 +1,9 @@
-FROM quay.io/quarkus/ubi9-quarkus-micro-image:2.0@sha256:638c0ee3355f1d999131f3bcb116a0fd50ced2fbcb8cadc2df778c96a5e922e3
+FROM docker.io/library/eclipse-temurin:25-jre@sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a
 WORKDIR /app
-COPY --chown=10001:10001 build/*-runner /app/service
-USER 10001:10001
-ENTRYPOINT ["/app/service"]
+COPY --chown=1001:1001 build/migration/ /migration/
+COPY --chown=1001:1001 deploy/start.sh /app/start.sh
+COPY --chown=1001:1001 deploy/ready.sh /app/ready.sh
+COPY --chown=1001:1001 build/*-runner /app/service
+USER 1001:1001
+ENTRYPOINT ["/bin/sh","/app/start.sh"]
+CMD ["/app/service"]

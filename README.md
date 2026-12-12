@@ -4,7 +4,7 @@ A private Quarkus API for discovering physical quantity kinds, resolving unit id
 
 ## Quickstart
 
-Use Linux, Git, Bash, Python 3.10+ and JDK 25 with `JAVA_HOME` set. The first build downloads the checksummed Gradle 9.2.1 distribution, Quarkus 3.40.2 dependencies and a public Git revision. No PostgreSQL, container engine, Notion connection or package token is needed for default checks.
+Use Linux, Git, Bash, flock (util-linux), Python 3.10+ and JDK 25 with `JAVA_HOME` set. The first build downloads the checksummed Gradle 9.2.1 distribution, Quarkus 3.40.2 dependencies and a public Git revision. No PostgreSQL, container engine, Notion connection or package token is needed for default checks.
 
 ```bash
 git clone https://github.com/astudilloalex/measurement-reference-service.git
@@ -25,7 +25,7 @@ For a complete local smoke test, provide Docker, curl and OpenSSL. Each command 
 
 The first command exercises clean install, upgrade, replay, validation failure, permissions, restore, and the packaged application against PostgreSQL 19. The second checks a compatible container rollback. The third is a separate resource-intensive Linux native build and smoke run. See [deployment and recovery](deploy/README.md) for private rootless Podman examples and the JVM fallback.
 
-The wrapper script fetches `com.alexastudillo.libraries:api-response-quarkus:1.0.0-SNAPSHOT` from [this exact source](https://github.com/astudilloalex/java-shared-libraries/tree/fbcca024bbd9c61d5fc2dd877355ce1823316638/api-response) into ignored `.deps/`. The Gradle composite builds the adapter and its contract/core dependencies. To reuse a local clone set `API_RESPONSE_CHECKOUT` to its absolute repository root. A dirty or different revision fails verification. The service BOM selects runtime versions. The pinned development snapshot has no production certification. Adopt a tested immutable release before production rollout.
+The wrapper script fetches `com.alexastudillo.libraries:api-response-quarkus:1.0.0-SNAPSHOT` from [this exact source](https://github.com/astudilloalex/java-shared-libraries/tree/fbcca024bbd9c61d5fc2dd877355ce1823316638/api-response) into ignored `.deps/`. The Gradle composite builds the adapter and its contract/core dependencies. To reuse a local clone set `API_RESPONSE_CHECKOUT` to its absolute repository root. A dirty or different revision fails verification. The script serializes cache initialization and publishes only a verified checkout by rename. Rerun after an interrupted download to recover automatically. Explicit checkout paths are read-only inputs. The service BOM selects runtime versions. The pinned development snapshot has no production certification. Adopt a tested immutable release before production rollout.
 
 ## Start on a private network
 

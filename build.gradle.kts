@@ -47,7 +47,8 @@ tasks.register<Test>("integrationTest") {
     outputs.upToDateWhen { false }
 }
 tasks.register<Exec>("contracts") { commandLine("python3", "tests/contracts.py") }
-tasks.check { dependsOn("contracts") }
+tasks.register<Exec>("bootstrapTest") { commandLine("python3", "tests/bootstrap.py") }
+tasks.check { dependsOn("contracts", "bootstrapTest") }
 sourceSets.test { java.srcDir("src/scenario/java") }
 integrationTest.java.srcDir("src/scenario/java")
 tasks.named<Test>("integrationTest") {

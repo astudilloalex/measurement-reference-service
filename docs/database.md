@@ -16,7 +16,7 @@ If these roles and the database already exist, check their owner and privileges 
 
 ### psql automation
 
-Provide distinct `DB_PASSWORD` and `FLYWAY_DB_PASSWORD` values from a secret manager to the provisioning administrator. Run `psql -X -d postgres -f deploy/provision.sql`. Repeating this command preserves existing passwords. Rotate each login and secret together. Provisioning is the only step that needs both passwords.
+Provide distinct `DB_PASSWORD` and `FLYWAY_DB_PASSWORD` values from a secret manager to the provisioning administrator. Run `psql -X -d postgres -f deploy/provision.sql`. Repeating this command preserves existing passwords. Rotate each login and secret together.
 
 ### Process configuration
 
@@ -29,13 +29,13 @@ Provide distinct `DB_PASSWORD` and `FLYWAY_DB_PASSWORD` values from a secret man
 | API | `DB_PASSWORD` | Runtime secret |
 | API | `DB_REACTIVE_URL` | `postgresql://postgresql:5432/measurement_reference_service` |
 
-Use the private database alias of your network in both URLs. The separate Quadlet processes also accept `MIGRATION_URL`, `MIGRATION_PASSWORD`, `DATABASE_URL` and `DATABASE_PASSWORD` as fallbacks. Run `./scripts/verify.sh migrate` or the migration image before starting the API. Stop on failure. The application never needs Flyway credentials.
+Use the private database alias of your network in both URLs. Supply these six settings in the [service environment file](../deploy/measurement-reference-service.env.example). The [single Quadlet](../deploy/README.md#rootless-quadlet) starts Flyway automatically inside the container, then launches the API without the migration variables. The previous `MIGRATION_URL`, `MIGRATION_PASSWORD`, `DATABASE_URL` and `DATABASE_PASSWORD` names remain available as fallbacks. Outside the container, use `./scripts/verify.sh migrate` in a separate migration environment and start the API only after success.
 
 For a new schema Flyway runs B1, V2 and V3. B1 reproduces the original schema with a SELECT grant to the runtime login on exactly four tables. No manual table grants are needed. The runtime login has no schema creation, write, temporary table or Flyway history privileges. Flyway validates versioned migrations. The migration launcher additionally pins B1 by SHA-256 because Flyway 13 accepts changes to an applied SQL baseline. Keep all published scripts immutable.
 
 ## Upgrade the original database
 
-For an existing V1, V2 or V3 installation, back up the database and verify a restore. Stop the API and migrator and close connections to the old database. Check that the original roles belong exclusively to this service and the target names are unused. Role renames affect the entire PostgreSQL cluster. If the database or the logins have already been renamed, omit the corresponding statements.
+For an existing V1, V2 or V3 installation, back up the database and verify a restore. Stop the service and close connections to the old database. Check that the original roles belong exclusively to this service and the target names are unused. Role renames affect the entire PostgreSQL cluster. If the database or the logins have already been renamed, omit the corresponding statements.
 
 Run as administrator in `postgres` only for this upgrade.
 
@@ -47,7 +47,7 @@ ALTER DATABASE measurement RENAME TO measurement_reference_service;
 COMMIT;
 ```
 
-PostgreSQL preserves ownership and grants by object ID. SCRAM passwords survive renaming. Reset any MD5 password as SCRAM because a rename clears it. Update database access policies, backup jobs and connection settings, then run the migration image with the new names. Flyway keeps the original V1 checksum, skips B1 and applies only pending versions. Verify readiness and a lookup before restoring traffic. An older binary with fixed login names requires coordinated restoration of those names or a compatible configuration.
+PostgreSQL preserves ownership and grants by object ID. SCRAM passwords survive renaming. Reset any MD5 password as SCRAM because a rename clears it. Update database access policies, backup jobs and connection settings, then start the service image with the new names. Flyway keeps the original V1 checksum, skips B1 and applies only pending versions. Verify readiness and a lookup before restoring traffic. An older binary with fixed login names requires coordinated restoration of those names or a compatible configuration.
 
 ## Publish revisions
 

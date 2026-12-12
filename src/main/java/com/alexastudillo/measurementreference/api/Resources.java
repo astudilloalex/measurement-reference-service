@@ -3,8 +3,6 @@ package com.alexastudillo.measurementreference.api;
 import com.alexastudillo.measurementreference.domain.*;
 import com.alexastudillo.measurementreference.application.*;
 import io.smallrye.mutiny.Uni;
-import java.time.*;
-import java.util.*;
 import com.fasterxml.jackson.databind.*;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
@@ -45,13 +43,13 @@ public class Resources {
     @GET @Path("measurement-units/list")
     public Uni<Response> units(@Context UriInfo uri) {
         var filter = new Inputs(uri.getQueryParameters()).filter();
-        return service.store().units(filter,service.now()).map(page ->
+        return service.units(filter).map(page ->
             responses.page("MEASUREMENT_UNITS_LISTED",page,page.items().stream().map(ResolvedUnit::from).toList()));
     }
 
     @GET @Path("quantity-kinds/list")
     public Uni<Response> kinds(@Context UriInfo uri) {
-        return service.store().kinds(new Inputs(uri.getQueryParameters()).filter()).map(page ->
+        return service.kinds(new Inputs(uri.getQueryParameters()).filter()).map(page ->
             responses.page("QUANTITY_KINDS_LISTED",page,page.items().stream().map(QuantityKind::from).toList()));
     }
 

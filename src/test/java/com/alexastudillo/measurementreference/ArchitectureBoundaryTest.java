@@ -64,4 +64,11 @@ class ArchitectureBoundaryTest {
         return noClasses().that().resideInAPackage(ROOT + layer + "..")
             .should().dependOnClassesThat().resideInAnyPackage(targets);
     }
+
+    @Test void httpAdaptersMustUseApplicationOperationsInsteadOfTheStore() {
+        var production = new ClassFileImporter().withImportOption(new ImportOption.DoNotIncludeTests())
+            .importPackagesOf(getClass());
+        noClasses().that().resideInAPackage(ROOT + "api..").should()
+            .dependOnClassesThat().haveFullyQualifiedName(ROOT + "application.Store").check(production);
+    }
 }

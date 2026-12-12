@@ -43,4 +43,11 @@ class ReferenceReadPortTest {
         assertEquals(store.data.get(min).rule().id(),result.sourceRuleId());
         assertEquals(store.data.get(hour).rule().id(),result.targetRuleId());
     }
+    @Test void applicationDoesNotExposeItsDependencies() {
+        for (var method : Measurements.class.getDeclaredMethods()) {
+            if (!java.lang.reflect.Modifier.isPublic(method.getModifiers())) continue;
+            assertNotEquals(Store.class, method.getReturnType(), method.getName());
+            assertNotEquals(Clock.class, method.getReturnType(), method.getName());
+        }
+    }
 }

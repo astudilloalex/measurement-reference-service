@@ -67,4 +67,14 @@ final class Inputs {
             return new Measurements.Item(key(items.get(i),prefix),expected(items.get(i),prefix));
         }).toList();
     }
+
+    static Conversion calculation(JsonNode body) {
+        for (String reserved : List.of("asOf", "sourceRuleId", "targetRuleId")) {
+            if (body.has(reserved)) throw Problem.invalid(reserved);
+        }
+        var scale=body.path("scale");
+        if (!scale.isIntegralNumber() || !scale.canConvertToInt()) throw Problem.invalid("scale");
+        return new Conversion(text(body,"value"),Precision.parse(scale.intValue(),text(body,"roundingMode")),
+            optional(body,"valueType",""),expected(body,""));
+    }
 }

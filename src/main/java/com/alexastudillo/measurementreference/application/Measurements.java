@@ -22,6 +22,11 @@ public record Measurements(Store store, Clock clock) {
         });
     }
 
+    public Uni<Conversion.Result> convert(Identifier from, Identifier to, Conversion calculation) {
+        return store.lookup(Set.copyOf(List.of(from,to)),now())
+            .map(found -> calculation.apply(found.get(from),found.get(to)));
+    }
+
     public Uni<Batch> validate(List<Item> items) {
         if (items.isEmpty() || items.size() > 100) throw Problem.invalid("items");
         var keys = items.stream().map(Item::identifier).collect(Collectors.toUnmodifiableSet());

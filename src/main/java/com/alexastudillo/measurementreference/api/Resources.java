@@ -14,7 +14,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 @Path("/api/v1")
 @Produces(MediaType.APPLICATION_JSON)
 @RegisterForReflection(targets={Resources.ResolvedUnit.class,Resources.QuantityKind.class,Identifier.class,
-    Measurements.Check.class,Measurements.Batch.class})
+    Measurements.Check.class,Measurements.Batch.class,Conversion.Result.class})
 public class Resources {
     @Inject Measurements service;
     @Inject Envelopes responses;
@@ -58,6 +58,13 @@ public class Resources {
     @POST @Path("measurement-units/validate") @Consumes(MediaType.APPLICATION_JSON)
     public Uni<Response> validate(String input) {
         return service.validate(Inputs.items(parse(input))).map(batch -> responses.ok("MEASUREMENT_UNITS_VALIDATED",batch));
+    }
+
+    @POST @Path("measurements/convert") @Consumes(MediaType.APPLICATION_JSON)
+    public Uni<Response> convert(String input) {
+        var body=parse(input);
+        return service.convert(Inputs.key(body.path("from"),"from."),Inputs.key(body.path("to"),"to."),
+            Inputs.calculation(body)).map(result -> responses.ok("MEASUREMENT_CONVERTED",result));
     }
 
     private JsonNode parse(String input) {

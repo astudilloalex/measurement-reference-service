@@ -23,17 +23,19 @@ For a complete local smoke test, provide Docker, curl and OpenSSL. Each command 
 ./scripts/verify.sh native
 ```
 
-The first command exercises clean install, upgrade, replay, validation failure, permissions, restore, and the packaged application against PostgreSQL 19. The second checks a compatible container rollback. The third is a separate resource-intensive Linux native build and smoke run. See [deployment and recovery](deploy/README.md) for private rootless Podman examples and the JVM fallback.
+The first command exercises clean installation, upgrade, replay, validation failure, permissions, restore and the packaged application against PostgreSQL 19. Set `POSTGRES_VERSION=18` to run on PostgreSQL 18. CI tests both versions and runs `bash tests/role-upgrade.sh` to check pgAdmin provisioning and upgrades from the original V1 history. The second checks a compatible container rollback. The third is a separate resource-intensive Linux native build and smoke run. See [deployment and recovery](deploy/README.md) for private rootless Podman examples and the JVM fallback.
 
 The wrapper script fetches `com.alexastudillo.libraries:api-response-quarkus:1.0.0-SNAPSHOT` from [this exact source](https://github.com/astudilloalex/java-shared-libraries/tree/fbcca024bbd9c61d5fc2dd877355ce1823316638/api-response) into ignored `.deps/`. The Gradle composite builds the adapter and its contract/core dependencies. To reuse a local clone set `API_RESPONSE_CHECKOUT` to its absolute repository root. A dirty or different revision fails verification. The script serializes cache initialization and publishes only a verified checkout by rename. Rerun after an interrupted download to recover automatically. Explicit checkout paths are read-only inputs. The service BOM selects runtime versions. The pinned development snapshot has no production certification. Adopt a tested immutable release before production rollout.
 
 ## Start on a private network
 
-Provision the dedicated logical database with [provision.sql](deploy/provision.sql). Run Flyway before the application. Provide the owner secret only to that step. For a local installation, set `MIGRATION_URL` to the JDBC URL and `MIGRATION_PASSWORD` from a secret store in an isolated migration shell, then run `./scripts/verify.sh migrate`. Validation errors must stop startup. Start the service from a separate environment containing only the read credentials.
+Provision `measurement_reference_service` with the [pgAdmin scripts or psql](docs/database.md#provision-and-migrate). There are two logins. `measurement_reference_migration` owns the database and runs Flyway. `measurement_reference_runtime` can read the four catalog tables. An existing installation should follow the [upgrade procedure](docs/database.md#upgrade-the-original-database) before switching credentials.
+
+Set `DB_JDBC_URL=jdbc:postgresql://127.0.0.1:5432/measurement_reference_service` and inject `FLYWAY_DB_PASSWORD` in an isolated migration shell. Run `./scripts/verify.sh migrate`. Start the API only after a successful exit, in a separate environment containing only the read credentials.
 
 ```bash
-export DATABASE_URL=postgresql://127.0.0.1:5432/measurement
-# Inject DATABASE_PASSWORD for measurement_reader through the runtime secret manager.
+export DB_REACTIVE_URL=postgresql://127.0.0.1:5432/measurement_reference_service
+# Inject DB_PASSWORD for measurement_reference_runtime through the runtime secret manager.
 QUARKUS_HTTP_HOST=127.0.0.1 QUARKUS_MANAGEMENT_HOST=127.0.0.1 \
   java -jar build/quarkus-app/quarkus-run.jar
 ```

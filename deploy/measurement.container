@@ -7,9 +7,9 @@ After=measurement-migrate.service
 Image=localhost/measurement-reference:1.0.0-jvm
 Network=measurement.network
 NetworkAlias=measurement-reference
-Environment=DATABASE_URL=postgresql://measurement-db:5432/measurement
+Environment=DATABASE_URL=postgresql://measurement-db:5432/measurement_reference_service
 Environment=QUARKUS_MANAGEMENT_HOST=0.0.0.0
-Secret=measurement-reader,type=env,target=DATABASE_PASSWORD
+Secret=measurement-reference-runtime,type=env,target=DATABASE_PASSWORD
 User=10001:10001
 NoNewPrivileges=true
 DropCapability=all

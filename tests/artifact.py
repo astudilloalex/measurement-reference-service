@@ -9,7 +9,7 @@ def verify_runtime(paths, properties):
     forbidden = r"MemoryStore|CorrelationProbe|RequestEvents|TestProbe|Fixture|Migrate\.class|\.env|\.(key|pem|p12)$|Test\.class"
     if any(re.search(forbidden, path) for path in paths):
         raise ValueError("Unexpected class or private asset in application")
-    if re.search(r"(?mi)^(?:.*password|.*secret|.*token)=(?!\$\{[A-Z_]+:?\}$)", properties):
+    if re.search(r"(?mi)^(?:.*password|.*secret|.*token)=(?!\$\{[A-Z_]+(?::(?:\$\{[A-Z_]+:\})?)?\}$)", properties):
         raise ValueError("Embedded credential")
 
 
@@ -20,6 +20,12 @@ class ArtifactTest(unittest.TestCase):
                 verify_runtime([path], "")
         with self.assertRaises(ValueError):
             verify_runtime([], "quarkus.datasource.password=sample")
+
+    def test_password_sources_are_environment_only(self):
+        verify_runtime([], "quarkus.datasource.password=${DB_PASSWORD:${DATABASE_PASSWORD:}}")
+        for unsafe in ("${DB_PASSWORD:sample}", "${DB_PASSWORD:${DATABASE_PASSWORD:sample}}"):
+            with self.assertRaises(ValueError):
+                verify_runtime([], "quarkus.datasource.password=" + unsafe)
 
     def test_packed_application(self):
         root = Path("build/quarkus-app")

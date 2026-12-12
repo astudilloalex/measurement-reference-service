@@ -49,11 +49,15 @@ class DeliveryConfigurationTest {
         assertTrue(runtime.contains("Requires=measurement-migrate.service"));
         assertTrue(runtime.contains("After=measurement-migrate.service"));
         assertTrue(runtime.contains("target=DATABASE_PASSWORD"));
+        assertTrue(runtime.contains("postgresql://measurement-db:5432/measurement_reference_service"));
+        assertTrue(runtime.contains("Secret=measurement-reference-runtime,type=env,target=DATABASE_PASSWORD"));
         assertFalse(runtime.contains("MIGRATION"));
         assertFalse(runtime.contains("PublishPort"));
         String migration = read("deploy/measurement-migrate.container");
         assertTrue(migration.contains("Type=oneshot"));
         assertTrue(migration.contains("target=MIGRATION_PASSWORD"));
+        assertTrue(migration.contains("jdbc:postgresql://measurement-db:5432/measurement_reference_service"));
+        assertTrue(migration.contains("Secret=measurement-reference-migration,type=env,target=MIGRATION_PASSWORD"));
         assertFalse(migration.contains("DATABASE_PASSWORD"));
         assertTrue(read("deploy/measurement.network").contains("Internal=true"));
     }

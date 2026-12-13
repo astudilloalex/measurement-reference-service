@@ -229,5 +229,66 @@ class HealthProbe(unittest.TestCase):
                 rollout.probe()
 
 
+class Delivery(unittest.TestCase):
+    def setUp(self):
+        self.assertTrue((VPS / "deliver.sh").is_file(), "No production SSH transport")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name)
+        client = self.tmp / "ssh"
+        client.write_text("""#!/usr/bin/env python3
+import os, sys, tarfile
+from pathlib import Path
+assert 'StrictHostKeyChecking=yes' in sys.argv and 'IdentitiesOnly=yes' in sys.argv
+assert 'deployer@example.test' in sys.argv
+key = Path(sys.argv[sys.argv.index('-i')+1])
+assert key.stat().st_mode & 0o777 == 0o600 and key.read_text().strip() == 'private-key'
+known = next(arg.split('=',1)[1] for arg in sys.argv if arg.startswith('UserKnownHostsFile='))
+assert Path(known).read_text().strip() == 'verified-hosts'
+assert not any(k in os.environ for k in ('DB_PASSWORD','FLYWAY_DB_PASSWORD','VPS_SSH_PRIVATE_KEY'))
+assert not any(s in str(sys.argv) for s in ('test-$migration','test#$=runtime','private-key'))
+with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as archive:
+    files = {}
+    for item in archive:
+        assert item.isfile()
+        files[item.name] = archive.extractfile(item).read()
+assert set(files) == {'measurement-reference-service.env', 'measurement-reference-service.container',
+                      'vps/rollout.py', 'vps/config.py', 'vps/preflight.sql'}
+assert b'test#$=runtime' in files['measurement-reference-service.env']
+assert 'python3 -B vps/rollout.py' in sys.argv[-1]
+print('delivery verified')
+sys.exit(int(os.environ.get('SSH_EXIT', 0)))
+""")
+        client.chmod(0o700)
+
+    def deliver(self, **extra):
+        env = dict(PATH=str(self.tmp) + os.pathsep + os.environ["PATH"], RUNNER_TEMP=str(self.tmp),
+                   IMAGE_REFERENCE=IMAGE, VPS_HOST="example.test", VPS_USER="deployer",
+                   VPS_SSH_KNOWN_HOSTS="verified-hosts", VPS_SSH_PRIVATE_KEY="private-key", **SECRETS)
+        result = subprocess.run(["bash", VPS / "deliver.sh"], text=True, capture_output=True, env={**env, **extra})
+        for secret in (*SECRETS.values(), "private-key"):
+            self.assertNotIn(secret, result.stdout + result.stderr)
+        self.assertEqual(["ssh"], os.listdir(self.tmp))
+        return result
+
+    def test_delivery_and_cleanup(self):
+        self.assertEqual(0, self.deliver().returncode)
+        result = self.deliver(SSH_EXIT="42")
+        self.assertEqual(42, result.returncode)
+        self.assertIn("delivery verified", result.stdout)
+
+    def test_bad_inputs_never_reach_ssh(self):
+        for options in [dict(VPS_USER="-oProxy"), dict(VPS_HOST="other;echo"), dict(VPS_SSH_KNOWN_HOSTS=""),
+                        dict(IMAGE_REFERENCE="other:latest"), dict(POSTGRES_CONTAINER="db;echo"),
+                        dict(DB_PASSWORD=SECRETS["FLYWAY_DB_PASSWORD"])]:
+            with self.subTest(keys=list(options)):
+                result = self.deliver(**options)
+                self.assertNotEqual(0, result.returncode)
+                self.assertNotIn("delivery verified", result.stdout)
+
+    def test_default_build_runs_release_suite(self):
+        self.assertIn("tests/release.py", Path("build.gradle.kts").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

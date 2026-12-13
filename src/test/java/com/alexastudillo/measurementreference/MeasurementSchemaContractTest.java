@@ -16,6 +16,7 @@ class MeasurementSchemaContractTest {
         assertFalse(runtime.contains("measurement_reader"));
         assertFalse(runtime.contains("measurement_owner"));
         for (String setting : new String[]{"migrate-at-start=true", "validate-migration-naming=true",
+            "ignore-migration-patterns=versioned:future",
             "validate-on-migrate=true", "clean-disabled=true", "baseline-on-migrate=false"}) {
             assertTrue(runtime.contains("\nquarkus.flyway." + setting + "\n"), setting);
         }

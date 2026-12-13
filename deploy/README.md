@@ -93,5 +93,5 @@ On the VPS, use `http://localhost:8085/api/v1`. Quadlet forwards `127.0.0.1:8085
 
 1. Before a rollout capture a protected backup with `pg_dump -Fc` and verify a restore into an isolated database with the expected roles and permissions.
 2. Use additive migrations. Update the single image reference, reload and restart. Verify readiness and the HTTP contract before routing calls.
-3. For a compatible rollback restore the previous image reference and restart against the current schema. Confirm health and representative lookups. Flyway leaves newer compatible changes in place.
+3. For a compatible rollback restore the previous image reference and restart against the current schema. Confirm health and representative lookups. Flyway accepts future versioned migrations and leaves their history intact. It still validates known checksums. The release must keep the schema compatible with the previous binary.
 4. For incompatible changes stop traffic, restore the backup into a new private database and start the matching image. Confirm reference IDs before switching back. Preserve the failed database for diagnosis. Never run destructive cleanup on a shared database.

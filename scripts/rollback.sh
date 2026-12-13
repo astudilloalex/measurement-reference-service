@@ -20,7 +20,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker build -q -t "$name:$mode" -f "deploy/Containerfile.$mode" .
+if [[ $mode == native && -n ${2:-} ]]; then
+    docker tag "$2" "$name:$mode"
+else
+    docker build -q -t "$name:$mode" -f "deploy/Containerfile.$mode" .
+fi
 echo 'CREATE INDEX smoke_kind_name ON quantity_kinds(name);' > "$tmp/V999__compatible_index.sql"
 docker build -q -t "$name:candidate" -f - "$tmp" <<BUILD
 FROM $name:$mode

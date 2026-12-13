@@ -49,7 +49,8 @@ tasks.register<Test>("integrationTest") {
 }
 tasks.register<Exec>("contracts") { commandLine("python3", "tests/contracts.py") }
 tasks.register<Exec>("bootstrapTest") { commandLine("python3", "tests/bootstrap.py") }
-tasks.check { dependsOn("contracts", "bootstrapTest") }
+tasks.register<Exec>("releaseTest") { commandLine("python3", "-B", "tests/release.py") }
+tasks.check { dependsOn("contracts", "bootstrapTest", "releaseTest") }
 sourceSets.test { java.srcDir("src/scenario/java") }
 integrationTest.java.srcDir("src/scenario/java")
 tasks.named<Test>("integrationTest") {

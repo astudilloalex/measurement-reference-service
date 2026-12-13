@@ -12,6 +12,7 @@ EnvironmentFile=%h/deployment/env/measurement-reference-service.env
 Network=internal-services.network
 Network=postgresql.network
 NetworkAlias=measurement-reference-service
+PublishPort=127.0.0.1:8085:8080/tcp
 Pull=never
 User=1001:1001
 NoNewPrivileges=true

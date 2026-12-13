@@ -7,7 +7,7 @@ Deploy one rootless container named `measurement-reference-service`. Its image c
 1. Podman reads the protected environment file. [start.sh](start.sh) checks the two passwords and starts Flyway with only the migration login. The container always uses its packaged scripts and migrates to the latest version.
 2. Flyway validates and applies pending migrations. Failure stops the container before the API starts. Check the journal and restore the reviewed migration if a checksum changed. Never repair history automatically.
 3. The launcher removes migration credentials and JDBC configuration from the environment. It replaces itself with the native executable or JVM API. The API runs as PID 1 and queries PostgreSQL reactively with the read-only login.
-4. Quadlet reports a healthy service after [ready.sh](ready.sh) receives HTTP 200 from the private management endpoint. No host ports are published.
+4. Quadlet reports a healthy service after [ready.sh](ready.sh) receives HTTP 200 from the private management endpoint. Only the business API is published, on the host's IPv4 loopback interface.
 
 The deployment account and container administrators can access both secrets through the environment file and container configuration. Restrict that access. The HTTP process receives only the runtime secret. The JVM and native images both include the pinned Temurin 25 JRE for the short Flyway step. This adds image size to the native build. Only the native executable remains running after native startup.
 
@@ -47,7 +47,7 @@ systemctl --user restart measurement-reference-service.service
 systemctl --user status measurement-reference-service.service
 ```
 
-Use `http://measurement-reference-service:8080` from the trusted service network. Keep management private on port 9000. Only trusted callers may supply verified actor and process headers.
+On the VPS, use `http://localhost:8085/api/v1`. Quadlet forwards `127.0.0.1:8085` to container port `8080/tcp`. Other containers on the trusted service network use `http://measurement-reference-service:8080/api/v1`. Management port 9000 stays unpublished. Only trusted callers may supply verified actor and process headers.
 
 ## Upgrade and recovery
 

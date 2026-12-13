@@ -56,7 +56,8 @@ class DeliveryConfigurationTest {
         assertTrue(unit.contains("Image=localhost/" + service + ":1.0.0-"));
         assertTrue(unit.contains("Network=internal-services.network"));
         assertTrue(unit.contains("Network=postgresql.network"));
-        assertFalse(unit.contains("PublishPort"));
+        assertEquals(List.of("PublishPort=127.0.0.1:8085:8080/tcp"),
+            unit.lines().map(String::strip).filter(line -> line.startsWith("PublishPort")).toList());
         assertFalse(unit.contains("measurement-migrate"));
         assertTrue(unit.contains("User=1001:1001"));
         assertTrue(unit.contains("NoNewPrivileges=true"));

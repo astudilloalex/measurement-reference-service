@@ -56,10 +56,10 @@ Only a trusted ingress or authorized technical caller may reach the application.
 | POST | /measurement-units/validate | Ordered per-position outcomes for 1–100 items, including duplicates |
 | POST | /measurements/convert | Decimal string, rounding flag and both effective rule IDs |
 
-Use these synthetic examples with a running service.
+These examples use the Quadlet's loopback port on the VPS. For the standalone JVM command above, use `http://127.0.0.1:8080/api/v1` instead.
 
 ```bash
-base=http://127.0.0.1:8080/api/v1
+base=http://127.0.0.1:8085/api/v1
 headers=(-H 'Process-Id: 01234567-89ab-4cde-8abc-0123456789ab' -H 'User-Id: example-actor')
 curl -sS "${headers[@]}" "$base/quantity-kinds/list?page=0&limit=20"
 curl -sS "${headers[@]}" "$base/measurement-units/list?quantityKind=LENGTH&isActive=true"

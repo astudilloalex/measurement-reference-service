@@ -162,8 +162,10 @@ class Contracts(unittest.TestCase):
         self.assertIn('docker rm -f "$name" "$name-db"', script)
 
     def test_deployment(self):
+        binding = "127.0.0.1:8085:8080/tcp"
+
         def check(unit, ci):
-            self.assertNotIn("PublishPort", unit)
+            self.assertEqual([binding], re.findall(r"^\s*PublishPort\s*=(.*)$", unit, re.M))
             self.assertNotIn("PASSWORD=", unit)
             self.assertNotIn("measurement-migrate", unit)
             self.assertIn("ContainerName=measurement-reference-service\n", unit)
@@ -183,10 +185,13 @@ class Contracts(unittest.TestCase):
         unit = runtime.read_text()
         workflow = Path(".github/workflows/verify.yml").read_text()
         check(unit, workflow)
-        for defect in ["PublishPort=8080:8080", "MIGRATION_PASSWORD=password",
+        for replacement in ["0.0.0.0:8085:8080/tcp", "127.0.0.1:8085:9000/tcp", "8085:8080/tcp"]:
+            with self.subTest(binding=replacement), self.assertRaises(AssertionError):
+                check(unit.replace(binding, replacement), workflow)
+        for defect in ["PublishPort=8080:8080", "PublishPort=127.0.0.1:9000:9000/tcp", "MIGRATION_PASSWORD=password",
                        "Requires=measurement-migrate.service", "Network=host"]:
             with self.assertRaises(AssertionError):
-                check(unit + defect, workflow)
+                check(unit + "\n" + defect, workflow)
         with self.assertRaises(AssertionError):
             check(unit, workflow.replace("postgres", "other"))
 

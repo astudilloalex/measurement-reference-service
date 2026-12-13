@@ -30,7 +30,8 @@ class ReleaseWorkflowTest {
         assertEquals("main", workflow.at("/on/pull_request/branches/0").asText());
         assertTrue(workflow.path("on").has("workflow_dispatch"));
         assertEquals(3, workflow.path("on").size());
-        assertFalse(workflow.at("/concurrency/cancel-in-progress").asBoolean(true));
+        assertEquals("${{ github.event_name == 'pull_request' }}",
+            workflow.at("/concurrency/cancel-in-progress").asText());
         JsonNode jobs = workflow.get("jobs");
         assertEquals(3, jobs.size());
         assertTrue(jobs.path("validate").path("permissions").isMissingNode());

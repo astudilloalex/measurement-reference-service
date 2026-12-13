@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 builder=quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25@sha256:46e5525873892ed20ac0793cfec299aff76b0f6e26bad4232ce22133025babf8
-./gradlew --no-daemon --max-workers=2 migrationDist quarkusBuild \
+./gradlew --no-daemon --max-workers=2 quarkusBuild \
     -Dquarkus.native.enabled=true -Dquarkus.package.jar.enabled=false \
     -Dquarkus.native.march=compatibility \
     -Dquarkus.native.container-build=true -Dquarkus.native.builder-image="$builder" \

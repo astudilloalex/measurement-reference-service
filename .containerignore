@@ -1,6 +1,4 @@
 **
 !build/quarkus-app/**
-!build/migration/**
 !build/*-runner
-!deploy/start.sh
 !deploy/ready.sh

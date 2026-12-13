@@ -7,15 +7,19 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Objects;
 
-public final class Migrate {
+/** Test-only reconstruction of pre-Quarkus histories and hypothetical catalog revisions. */
+public final class MigrationFixture {
     public static void main(String[] args) throws IOException, NoSuchAlgorithmException {
         var environment = System.getenv();
         var directory = Path.of(environment.getOrDefault("MIGRATION_DIR", "src/main/resources/db/migration"));
-        verifyBaseline(directory);
+        String url = required("DB_JDBC_URL", "MIGRATION_URL");
+        if (!url.matches("jdbc:postgresql://127[.]0[.]0[.]1:[0-9]+/[a-z_]+")) {
+            throw new IllegalArgumentException("Expected a disposable loopback database");
+        }
+        String user = environment.getOrDefault("FLYWAY_DB_USERNAME", "measurement_reference_migration");
+        if (!user.equals("measurement_owner")) verifyBaseline(directory);
         var config = Flyway.configure()
-            .dataSource(required("DB_JDBC_URL", "MIGRATION_URL"),
-                environment.getOrDefault("FLYWAY_DB_USERNAME", "measurement_reference_migration"),
-                required("FLYWAY_DB_PASSWORD", "MIGRATION_PASSWORD"))
+            .dataSource(url, user, required("FLYWAY_DB_PASSWORD", "MIGRATION_PASSWORD"))
             .locations("filesystem:" + directory)
             .validateMigrationNaming(true).validateOnMigrate(true).cleanDisabled(true).baselineOnMigrate(false);
         if (environment.containsKey("MIGRATION_TARGET")) config.target(environment.get("MIGRATION_TARGET"));

@@ -22,7 +22,7 @@ ReadOnlyTmpfs=true
 LogDriver=journald
 
 Notify=healthy
-HealthCmd=/bin/bash /app/ready.sh
+HealthCmd=/usr/bin/curl --fail --silent --show-error --max-time 3 --output /dev/null http://127.0.0.1:9000/q/health/ready
 HealthInterval=30s
 HealthTimeout=5s
 HealthStartPeriod=60s

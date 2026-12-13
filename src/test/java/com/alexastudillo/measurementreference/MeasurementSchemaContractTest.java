@@ -10,17 +10,18 @@ class MeasurementSchemaContractTest {
         String runtime=Files.readString(Path.of("src/main/resources/application.properties"));
         assertTrue(runtime.contains("quarkus.hibernate-orm.schema-management.strategy=none"));
         assertTrue(runtime.contains("quarkus.datasource.username=${DB_USERNAME:measurement_reference_runtime}"));
-        assertFalse(runtime.contains("measurement_reference_migration"));
+        assertTrue(runtime.contains("quarkus.flyway.username=${FLYWAY_DB_USERNAME:measurement_reference_migration}"));
         assertTrue(runtime.contains("postgresql://localhost:5432/measurement_reference_service}"));
         assertTrue(runtime.contains("quarkus.datasource.db-version=18"));
         assertFalse(runtime.contains("measurement_reader"));
         assertFalse(runtime.contains("measurement_owner"));
-        String migration=Files.readString(Path.of("src/migration/java/Migrate.java"));
-        for (String safeguard : new String[]{"validateMigrationNaming(true)","validateOnMigrate(true)",
-            "cleanDisabled(true)","baselineOnMigrate(false)","measurement_reference_migration","flyway.validate()"})
-            assertTrue(migration.contains(safeguard),safeguard);
-        assertFalse(migration.contains("measurement_owner"));
-        assertFalse(migration.contains("measurement_reference_runtime"));
+        for (String setting : new String[]{"migrate-at-start=true", "validate-migration-naming=true",
+            "validate-on-migrate=true", "clean-disabled=true", "baseline-on-migrate=false"}) {
+            assertTrue(runtime.contains("\nquarkus.flyway." + setting + "\n"), setting);
+        }
+        assertTrue(runtime.contains("%test.quarkus.flyway.migrate-at-start=false"));
+        assertTrue(runtime.contains("quarkus.datasource.jdbc.url=${DB_JDBC_URL:"));
+        assertTrue(runtime.contains("quarkus.flyway.password=${FLYWAY_DB_PASSWORD:"));
     }
 
     @Test void checkVersionedSqlAndInitialBaseline() throws IOException {

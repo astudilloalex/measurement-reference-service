@@ -62,20 +62,20 @@ SQL
 }
 
 # Exercise both the upgrade and a clean install with the complete history.
-MIGRATION_TARGET=1 ./gradlew migrate
+MIGRATION_TARGET=1 ./gradlew migrateFixture
 [[ $(sql "$runtime" -c 'SELECT count(*) FROM quantity_kinds') == 0 ]]
 [[ $(sql "$writer" -c "SELECT script FROM flyway_schema_history WHERE version='1'") == B1__create_measurement_reference.sql ]]
-MIGRATION_TARGET=2 ./gradlew migrate
+MIGRATION_TARGET=2 ./gradlew migrateFixture
 snapshot "$catalog" >"$tmp/v2"
-MIGRATION_TARGET=3 ./gradlew migrate
+MIGRATION_TARGET=3 ./gradlew migrateFixture
 snapshot "$catalog" >"$tmp/base"
 cmp "$tmp/v2" "$tmp/base"
-./gradlew migrate
-./gradlew migrate
+./gradlew migrateFixture
+./gradlew migrateFixture
 snapshot "$catalog" >"$tmp/base"
 sql postgres <tests/roles.sql
 docker exec "$db" createdb -U postgres -O "$writer" fresh
-MIGRATION_URL="${MIGRATION_URL%/*}/fresh" ./gradlew migrate
+MIGRATION_URL="${MIGRATION_URL%/*}/fresh" ./gradlew migrateFixture
 snapshot fresh >"$tmp/fresh"
 cmp "$tmp/base" "$tmp/fresh"
 
@@ -98,7 +98,7 @@ INSERT INTO unit_conversion_rules (unit_id,valid_from,multiplier_numerator,
 SELECT unit_id,now()+interval '1 day',$factors,'fixture',now(),'test'
 FROM unit_codes WHERE code_system='CORE' AND code='FAH';
 SQL
-    if MIGRATION_DIR="$tmp/future" ./gradlew migrate > "$tmp/rejection" 2>&1; then
+    if MIGRATION_DIR="$tmp/future" ./gradlew migrateFixture > "$tmp/rejection" 2>&1; then
         echo "Unexpectedly committed invalid future revision: $name" >&2
         return 1
     fi
@@ -123,11 +123,11 @@ reject_revision invalid_future_revision '1, 0, 0' unit_conversion_rules_denomina
 
 cp -r src/main/resources/db/migration "$tmp/sql"
 mv "$tmp"/sql/B1* "$tmp/"
-if MIGRATION_DIR="$tmp/sql" ./gradlew migrate > "$tmp/missing" 2>&1; then exit 1; fi
+if MIGRATION_DIR="$tmp/sql" ./gradlew migrateFixture > "$tmp/missing" 2>&1; then exit 1; fi
 grep -F 'B1__create_measurement_reference.sql' "$tmp/missing"
 mv "$tmp"/B1* "$tmp/sql/"
 echo '-- changed' >> "$tmp"/sql/B1*
-if MIGRATION_DIR="$tmp/sql" ./gradlew migrate > "$tmp/validation" 2>&1; then exit 1; fi
+if MIGRATION_DIR="$tmp/sql" ./gradlew migrateFixture > "$tmp/validation" 2>&1; then exit 1; fi
 grep -i 'checksum mismatch' "$tmp/validation"
 sql "$writer" <tests/database.sql
 sql "$runtime" -c 'SELECT count(*) FROM measurement_units'
@@ -138,7 +138,9 @@ for query in 'UPDATE measurement_units SET name=name' 'CREATE TABLE public.denie
     grep 'permission denied' "$tmp/err"
 done
 sql postgres -c "CREATE EXTENSION pg_stat_statements"
-unset MIGRATION_PASSWORD MIGRATION_URL
+export FLYWAY_DB_PASSWORD="$MIGRATION_PASSWORD" DB_JDBC_URL="$MIGRATION_URL"
+export DB_PASSWORD="$DATABASE_PASSWORD" DB_REACTIVE_URL="$DATABASE_URL"
+unset MIGRATION_PASSWORD MIGRATION_URL DATABASE_PASSWORD DATABASE_URL
 export SERVICE_PORT=${SMOKE_PORT:-18083} MANAGEMENT_PORT=${SMOKE_MANAGEMENT_PORT:-19083}
 export QUARKUS_HTTP_PORT=$SERVICE_PORT QUARKUS_MANAGEMENT_PORT=$MANAGEMENT_PORT
 export QUARKUS_HTTP_HOST=127.0.0.1 QUARKUS_MANAGEMENT_HOST=127.0.0.1

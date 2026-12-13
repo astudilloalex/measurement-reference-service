@@ -163,9 +163,9 @@ class Rollout(unittest.TestCase):
         labels = [arg for args in self.calls for arg in args]
         self.assertLess(labels.index("psql"), labels.index("pull"))
         self.assertLess(labels.index("pull"), labels.index("restart"))
-        self.assertIn("/app/ready.sh", labels)
+        self.assertIn(("podman", "healthcheck", "run", APP), self.calls)
         self.assertIn("is-active", labels)
-        self.assertNotIn("run", labels)
+        self.assertFalse(any(args[:2] == ("podman", "run") for args in self.calls))
 
     def test_bad_image_or_database_never_starts_rollout(self):
         for image in [IMAGE.replace("astudilloalex", "other"), IMAGE.split("@")[0] + ":latest"]:
@@ -203,6 +203,7 @@ class Rollout(unittest.TestCase):
                 self.restart_count = 0
                 self.install()
             self.assertEqual(2, self.restart_count)
+            self.assertEqual(("podman", "healthcheck", "run", APP), self.calls[-1])
             self.assertEqual(b"previous", self.unit.read_bytes())
             self.assertEqual(b"previous", self.env.read_bytes())
 

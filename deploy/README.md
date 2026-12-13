@@ -1,15 +1,15 @@
 # Private deployment and recovery
 
-Deploy one rootless container named `measurement-reference-service`. Its image contains the API and the versioned Flyway distribution. PostgreSQL and the private networks already exist on the host. The service does not provision either network or start a database.
+Deploy one rootless container named `measurement-reference-service`. The native image contains one Quarkus executable with embedded Flyway migrations. PostgreSQL and the private networks already exist on the host. The service does not provision either network or start a database.
 
 ## Startup
 
-1. Podman reads the protected environment file. [start.sh](start.sh) checks the two passwords and starts Flyway with only the migration login. The container always uses its packaged scripts and migrates to the latest version.
-2. Flyway validates and applies pending migrations. Failure stops the container before the API starts. Check the journal and restore the reviewed migration if a checksum changed. Never repair history automatically.
-3. The launcher removes migration credentials and JDBC configuration from the environment. It replaces itself with the native executable or JVM API. The API runs as PID 1 and queries PostgreSQL reactively with the read-only login.
-4. Quadlet reports a healthy service after [ready.sh](ready.sh) receives HTTP 200 from the private management endpoint. Only the business API is published, on the host's IPv4 loopback interface.
+1. Podman starts `/work/application -Dquarkus.http.host=0.0.0.0` as PID 1 using the protected environment file. The native image uses UBI 9 Minimal and needs no JRE, shell launcher or migration container.
+2. Quarkus checks that the two logins and passwords are distinct, verifies the packaged SQL baseline and runs Flyway at startup with `measurement_reference_migration`. Invalid migrations stop startup before the API listens. Investigate checksum failures and restore the reviewed scripts. Never repair history automatically.
+3. Hibernate Reactive reads the catalog as `measurement_reference_runtime`. JDBC is confined to startup. Both credentials remain available to the Quarkus process. Restrict access to the deployment account, environment file, container inspection and process diagnostics.
+4. Quadlet runs curl against the private readiness endpoint. The deployment checks the active unit's health command with `podman healthcheck run measurement-reference-service`, including after restoring an older unit. Only the business API is published on the host's IPv4 loopback interface.
 
-The deployment account and container administrators can access both secrets through the environment file and container configuration. Restrict that access. The HTTP process receives only the runtime secret. The JVM and native images both include the pinned Temurin 25 JRE for the short Flyway step. This adds image size to the native build. Only the native executable remains running after native startup.
+Existing deployments keep their database, logins, environment variables, networks and port bindings. There is no data migration for this packaging change.
 
 ## GitHub Actions deployment
 
@@ -63,7 +63,7 @@ podman build -f deploy/Containerfile.native -t localhost/measurement-reference-s
 
 The native command uses a pinned Mandrel JDK 25 builder, a default native-image heap of 5 GiB and parallelism of two. Set `NATIVE_XMX` if needed. It exercises all five HTTP operations against disposable PostgreSQL and tests the packaged native container. Keep the JVM fallback for targets without a verified native build. Compare startup time, memory, throughput, errors and tail latency under the same resource limits before switching.
 
-For the JVM fallback, build the following image and change the Quadlet's `Image` line to the JVM tag.
+For the JVM fallback, build the following image and change the Quadlet's `Image` line to the JVM tag. Set `HealthCmd=/bin/bash /deployments/ready.sh` because the Temurin JRE lacks curl. This probe runs independently of the direct Java entrypoint.
 
 ```bash
 ./scripts/verify.sh
@@ -72,7 +72,7 @@ For the JVM fallback, build the following image and change the Quadlet's `Image`
 podman build -f deploy/Containerfile.jvm -t localhost/measurement-reference-service:1.0.0-jvm .
 ```
 
-The default checks require no database. Integration and rollback checks use disposable Docker infrastructure, random names and loopback-only test ports. The rollback exercise checks a tampered baseline, fresh startup, the HTTP process environment, an image containing an additive index migration and a return to the previous image with the index intact.
+The default checks require no database. Integration and rollback checks use disposable Docker infrastructure, random names and loopback-only test ports. The rollback test rejects identical passwords and a corrupted applied checksum. It checks the active PostgreSQL role after a lookup, starts a temporary JVM build with an embedded additive index migration, then restarts the original image and compares the full migration history. The index must survive. The artifact tests separately corrupt the embedded SQL baseline.
 
 ## Rootless Quadlet
 

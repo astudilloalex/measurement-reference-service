@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from urllib.parse import urlsplit
 
 import config
 
@@ -40,12 +41,14 @@ def postgres_network(database):
 
 
 def check_database(database, values):
+    # Localhost may use trust authentication inside the PostgreSQL container.
+    host = urlsplit(values["DB_REACTIVE_URL"]).hostname
     checks = {"FLYWAY_DB": Path(__file__).with_name("preflight.sql").read_text(),
               "DB": "SELECT current_user = 'measurement_reference_runtime';"}
     for key, sql in checks.items():
         env = dict(os.environ, PGPASSWORD=values[key + "_PASSWORD"])
         result = run("podman", "exec", "-i", "--env", "PGPASSWORD", database,
-                     "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1",
+                     "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-h", host,
                      "-U", values[key + "_USERNAME"], "-d", "measurement_reference_service",
                      input=sql, env=env)
         if result != "t":

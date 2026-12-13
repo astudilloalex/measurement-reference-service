@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+from urllib.parse import urlsplit
 
 APP = "measurement-reference-service"
 TEMPLATE = Path(__file__).resolve().parents[1] / (APP + ".env.example")
@@ -37,12 +38,19 @@ def validate(values):
         raise ValueError("Unexpected Measurement database roles")
     if values["DB_PASSWORD"] == values["FLYWAY_DB_PASSWORD"]:
         raise ValueError("Runtime and migration secrets must differ")
+    validate_urls(values)
+    return values
+
+
+def validate_urls(values):
     url = values["DB_REACTIVE_URL"]
     if not re.fullmatch(r"postgresql://[a-zA-Z0-9][a-zA-Z0-9_-]*:5432/measurement_reference_service", url):
         raise ValueError("Expected a private PostgreSQL alias and the Measurement database")
+    host = urlsplit(url).hostname
+    if host == "localhost" or host.isdecimal():
+        raise ValueError("Use the PostgreSQL network alias")
     if values["DB_JDBC_URL"] != "jdbc:" + url:
         raise ValueError("Flyway and the API must target the same database")
-    return values
 
 
 def render(output):

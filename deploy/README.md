@@ -43,7 +43,7 @@ The following defaults match the [environment template](measurement-reference-se
 ### Before the first release
 
 - Use a Linux AMD64 host with Python 3.10+, tar, rootless Podman with Quadlet and a running systemd user manager with lingering enabled. Reserve `127.0.0.1:8085` for trusted local callers. Keep the private management port off the host.
-- Provision the [database and roles](../docs/database.md#provision-and-migrate) first. The deployment account needs access to the existing PostgreSQL container and both network units described below. The deployment runs read-only checks using psql inside that container. It never creates or restarts PostgreSQL.
+- Provision the [database and roles](../docs/database.md#provision-and-migrate) first. The deployment account needs access to the existing PostgreSQL container and both network units described below. The deployment runs read-only checks using psql inside that container through the same private DNS alias as the service. Require password authentication on that network. It never creates or restarts PostgreSQL.
 - Grant the repository's Actions token package write access to its GHCR package. If the package is private, provide read-only registry credentials for the deployment account in `~/.config/containers/auth.json` with mode 0600. The job token stays on GitHub.
 - Back up the database and test a restore before a schema change. Only deploy backward-compatible migrations when expecting automatic image rollback.
 

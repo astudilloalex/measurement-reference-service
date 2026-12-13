@@ -64,7 +64,8 @@ class ProductionConfig(unittest.TestCase):
             with self.subTest(keys=list(overrides)):
                 self.assertNotEqual(0, self.render(**overrides).returncode)
                 self.assertFalse(self.file.exists())
-        for url in ("postgresql://other:5432/other_database", "postgresql://host.example:5432/measurement_reference_service",
+        for url in ("postgresql://localhost:5432/measurement_reference_service",
+                    "postgresql://other:5432/other_database", "postgresql://host.example:5432/measurement_reference_service",
                     "postgresql://user@host:5432/measurement_reference_service"):
             self.assertNotEqual(0, self.render(DB_REACTIVE_URL=url, DB_JDBC_URL="jdbc:" + url).returncode)
             self.assertFalse(self.file.exists())
@@ -117,6 +118,7 @@ class Rollout(unittest.TestCase):
                 raise RuntimeError("New service failed")
         if "psql" in args:
             self.assertIn("PGPASSWORD", args)
+            self.assertEqual("postgresql", args[args.index("-h") + 1], "Exercise the private database connection")
             self.assertIn(kwargs["env"]["PGPASSWORD"], SECRETS.values())
             return "f" if self.mode == "permissions" else "t"
         if "inspect" in args:

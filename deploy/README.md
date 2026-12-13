@@ -1,39 +1,57 @@
 # Private deployment and recovery
 
-Build from the repository root. The following commands use Java 25 on Linux AMD64. Keep the Gradle project version, image tags and Quadlet references aligned. The JVM and migration images use the same pinned Temurin 25 JRE digest. The native builder uses a pinned Mandrel JDK 25 image with a UBI 9 runtime.
+Deploy one rootless container named `measurement-reference-service`. Its image contains the API and the versioned Flyway distribution. PostgreSQL and the private networks already exist on the host. The service does not provision either network or start a database.
 
-## Build and test
+## Startup
+
+1. Podman reads the protected environment file. [start.sh](start.sh) checks the two passwords and starts Flyway with only the migration login. The container always uses its packaged scripts and migrates to the latest version.
+2. Flyway validates and applies pending migrations. Failure stops the container before the API starts. Check the journal and restore the reviewed migration if a checksum changed. Never repair history automatically.
+3. The launcher removes migration credentials and JDBC configuration from the environment. It replaces itself with the native executable or JVM API. The API runs as PID 1 and queries PostgreSQL reactively with the read-only login.
+4. Quadlet reports a healthy service after [ready.sh](ready.sh) receives HTTP 200 from the private management endpoint. Only the business API is published, on the host's IPv4 loopback interface.
+
+The deployment account and container administrators can access both secrets through the environment file and container configuration. Restrict that access. The HTTP process receives only the runtime secret. The JVM and native images both include the pinned Temurin 25 JRE for the short Flyway step. This adds image size to the native build. Only the native executable remains running after native startup.
+
+## Build one image
+
+Run from the repository root. The tested target is Linux AMD64 with Java 25. Use a matching target build and verification before deploying to another architecture. The Quadlet selects the native tag. Keep the project version and the selected tag aligned.
+
+```bash
+./scripts/verify.sh
+./scripts/verify.sh native
+podman build -f deploy/Containerfile.native -t localhost/measurement-reference-service:1.0.0-native .
+```
+
+The native command uses a pinned Mandrel JDK 25 builder, a default native-image heap of 5 GiB and parallelism of two. Set `NATIVE_XMX` if needed. It exercises all five HTTP operations against disposable PostgreSQL and tests the packaged native container. Keep the JVM fallback for targets without a verified native build. Compare startup time, memory, throughput, errors and tail latency under the same resource limits before switching.
+
+For the JVM fallback, build the following image and change the Quadlet's `Image` line to the JVM tag.
 
 ```bash
 ./scripts/verify.sh
 ./scripts/verify.sh postgres
 ./scripts/rollback.sh
-podman build -f deploy/Containerfile.jvm -t localhost/measurement-reference:1.0.0-jvm .
-podman build -f deploy/Containerfile.migrate -t localhost/measurement-reference:1.0.0-migrate .
+podman build -f deploy/Containerfile.jvm -t localhost/measurement-reference-service:1.0.0-jvm .
 ```
 
-The default build verifies the fast JAR, separate Flyway distribution and static deployment safeguards without a database. The PostgreSQL check starts an isolated container, validates migrations, exercises backup and restore, and tests the packaged JVM using the five-operation HTTP suite. The rollback check uses Docker, random names and loopback-only test ports. It installs a fresh database using the migration image and checks the previous application image before and after a compatible index addition. This first release simulates the candidate with a changed JVM configuration. The test verifies that reverting the image retains the added index.
+The default checks require no database. Integration and rollback checks use disposable Docker infrastructure, random names and loopback-only test ports. The rollback exercise checks a tampered baseline, fresh startup, the HTTP process environment, an image containing an additive index migration and a return to the previous image with the index intact.
 
-For native verification use a Linux host with Docker and enough memory for native-image, Gradle and the operating system. The default native-image heap is 5 GiB and parallelism is two. Increase the heap with `NATIVE_XMX` if needed.
+## Rootless Quadlet
+
+1. Follow [database provisioning and upgrades](../docs/database.md#provision-and-migrate). Use the existing `internal-services.network` and `postgresql.network` Quadlets under the same unprivileged account as the service. PostgreSQL must be reachable under its private alias `postgresql`. Adjust both URLs together if the alias differs.
+2. Use [measurement-reference-service.env.example](measurement-reference-service.env.example) as the template for `%h/deployment/env/measurement-reference-service.env` under the service account's home directory. Set the two distinct passwords through your secret manager. Limit the file to its owner with mode 0600. Keep values out of image layers, shell arguments, version control and logs.
+3. Load the selected image locally. Install [measurement-reference-service.container](measurement-reference-service.container) in the account's user Quadlet directory. If an earlier example was installed, stop and retire its old service units before switching. Preserve existing networks used by other services.
+4. Run the following commands as the rootless service account.
 
 ```bash
-./scripts/verify.sh native
-podman build -f deploy/Containerfile.native -t localhost/measurement-reference:1.0.0-native .
+systemctl --user daemon-reload
+systemctl --user restart measurement-reference-service.service
+systemctl --user status measurement-reference-service.service
 ```
 
-This path compiles and exercises the native runner against disposable PostgreSQL. Rebuild the JVM distribution before building JVM images again. Use a native image only after the suite passes on the intended OS and architecture. Repeat on ARM64 for an ARM64 deployment. Until then keep the JVM fallback. When revisiting the choice compare startup, memory, throughput, errors and tail latency with identical resource limits and traffic.
-
-## Rootless Quadlet example
-
-Use a dedicated unprivileged service account. Install the three example files ending in `.network` and `.container` under its user Quadlet directory. Customize the image references, database host and Podman secret names before enabling the service. Attach a private PostgreSQL 19 instance with network alias `measurement-db` to the generated internal network. Allow only trusted internal callers and monitoring on this network. The examples publish no host ports. Supply verified actor and process headers at a trusted entry point.
-
-For initial provisioning run `psql -X -f deploy/provision.sql` against that instance's administrative database as its administrator with `MIGRATION_PASSWORD` and `DATABASE_PASSWORD` supplied by a secret manager. Set the Podman secrets `measurement-owner` and `measurement-reader` to the corresponding values. Keep their values out of image layers, shell arguments, environment files in version control and logs. The reader needs only the global catalog. The owner runs Flyway in a separate one-shot container. Its exit status gates API startup. Application containers receive only the reader secret.
-
-After provisioning, start or restart `measurement.service` through the user systemd manager following a daemon reload. Check private readiness at `http://measurement-reference:9000/q/health/ready`. A failed migration blocks activation. Inspect validation and network errors before retrying. Correct an altered migration by restoring the reviewed artifact and delivering any changes in a new migration. Never repair history automatically.
+On the VPS, use `http://localhost:8085/api/v1`. Quadlet forwards `127.0.0.1:8085` to container port `8080/tcp`. Other containers on the trusted service network use `http://measurement-reference-service:8080/api/v1`. Management port 9000 stays unpublished. Only trusted callers may supply verified actor and process headers.
 
 ## Upgrade and recovery
 
-1. Before a rollout capture a protected backup with `pg_dump -Fc` and verify that it restores to a new isolated database with the expected roles and permissions.
-2. Apply additive changes first. Advance the migration and runtime image references together. Verify readiness and the HTTP contract before routing calls.
-3. For a compatible rollback keep the current migration image and schema. Restore the previous runtime image reference and restart. Confirm that both health checks and representative lookups pass.
-4. For incompatible changes, stop traffic, restore the backup into a new private database, run validation with the corresponding migration image and confirm reference IDs before switching back. Preserve the failed database for diagnosis. Never run destructive cleanup on a shared database.
+1. Before a rollout capture a protected backup with `pg_dump -Fc` and verify a restore into an isolated database with the expected roles and permissions.
+2. Use additive migrations. Update the single image reference, reload and restart. Verify readiness and the HTTP contract before routing calls.
+3. For a compatible rollback restore the previous image reference and restart against the current schema. Confirm health and representative lookups. Flyway leaves newer compatible changes in place.
+4. For incompatible changes stop traffic, restore the backup into a new private database and start the matching image. Confirm reference IDs before switching back. Preserve the failed database for diagnosis. Never run destructive cleanup on a shared database.

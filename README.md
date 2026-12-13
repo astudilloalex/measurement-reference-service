@@ -13,7 +13,7 @@ cd measurement-reference-service
 ./scripts/verify.sh
 ```
 
-The default command runs `check quarkusBuild`, including domain, application, HTTP, architecture, migration and deployment checks. Look in `build/reports/tests/test` and `build/quarkus-app`. Keep the entire fast JAR directory together. The separate migration distribution lands in `build/migration`.
+The default command runs `check quarkusBuild`, including domain, application, HTTP, architecture, migration and deployment checks. Look in `build/reports/tests/test` and `build/quarkus-app`. Keep the entire fast JAR directory together. The build also prepares `build/migration` for the same service image.
 
 For a complete local smoke test, provide Docker, curl and OpenSSL. Each command manages its own fixtures. The PostgreSQL test uses loopback ports 18083 and 19083 by default. Set `SMOKE_PORT` and `SMOKE_MANAGEMENT_PORT` to select free alternatives. Default HTTP tests reserve management port 19001.
 
@@ -23,17 +23,21 @@ For a complete local smoke test, provide Docker, curl and OpenSSL. Each command 
 ./scripts/verify.sh native
 ```
 
-The first command exercises clean install, upgrade, replay, validation failure, permissions, restore, and the packaged application against PostgreSQL 19. The second checks a compatible container rollback. The third is a separate resource-intensive Linux native build and smoke run. See [deployment and recovery](deploy/README.md) for private rootless Podman examples and the JVM fallback.
+The first command exercises clean installation, upgrade, replay, validation failure, permissions, restore and the packaged application against PostgreSQL 19. Set `POSTGRES_VERSION=18` to run on PostgreSQL 18. CI tests both versions and runs `bash tests/role-upgrade.sh` to check pgAdmin provisioning and upgrades from the original V1 history. The second checks a compatible container rollback. The third is a separate resource-intensive Linux native build and smoke run. See [deployment and recovery](deploy/README.md) for private rootless Podman examples and the JVM fallback.
 
 The wrapper script fetches `com.alexastudillo.libraries:api-response-quarkus:1.0.0-SNAPSHOT` from [this exact source](https://github.com/astudilloalex/java-shared-libraries/tree/fbcca024bbd9c61d5fc2dd877355ce1823316638/api-response) into ignored `.deps/`. The Gradle composite builds the adapter and its contract/core dependencies. To reuse a local clone set `API_RESPONSE_CHECKOUT` to its absolute repository root. A dirty or different revision fails verification. The script serializes cache initialization and publishes only a verified checkout by rename. Rerun after an interrupted download to recover automatically. Explicit checkout paths are read-only inputs. The service BOM selects runtime versions. The pinned development snapshot has no production certification. Adopt a tested immutable release before production rollout.
 
 ## Start on a private network
 
-Provision the dedicated logical database with [provision.sql](deploy/provision.sql). Run Flyway before the application. Provide the owner secret only to that step. For a local installation, set `MIGRATION_URL` to the JDBC URL and `MIGRATION_PASSWORD` from a secret store in an isolated migration shell, then run `./scripts/verify.sh migrate`. Validation errors must stop startup. Start the service from a separate environment containing only the read credentials.
+Provision `measurement_reference_service` with the [pgAdmin scripts or psql](docs/database.md#provision-and-migrate). There are two logins. `measurement_reference_migration` owns the database and runs Flyway. `measurement_reference_runtime` can read the four catalog tables. An existing installation should follow the [upgrade procedure](docs/database.md#upgrade-the-original-database) before switching credentials.
+
+For Podman, deploy the single [measurement-reference-service Quadlet](deploy/README.md#rootless-quadlet) with its [environment file](deploy/measurement-reference-service.env.example). Flyway runs automatically before the API starts. No separate migration container or manual migration command is needed.
+
+For local development outside the container, set `DB_JDBC_URL=jdbc:postgresql://127.0.0.1:5432/measurement_reference_service` and inject `FLYWAY_DB_PASSWORD` in an isolated migration shell. Run `./scripts/verify.sh migrate`. Start the API only after a successful exit, in a separate environment containing only the read credentials.
 
 ```bash
-export DATABASE_URL=postgresql://127.0.0.1:5432/measurement
-# Inject DATABASE_PASSWORD for measurement_reader through the runtime secret manager.
+export DB_REACTIVE_URL=postgresql://127.0.0.1:5432/measurement_reference_service
+# Inject DB_PASSWORD for measurement_reference_runtime through the runtime secret manager.
 QUARKUS_HTTP_HOST=127.0.0.1 QUARKUS_MANAGEMENT_HOST=127.0.0.1 \
   java -jar build/quarkus-app/quarkus-run.jar
 ```
@@ -52,10 +56,10 @@ Only a trusted ingress or authorized technical caller may reach the application.
 | POST | /measurement-units/validate | Ordered per-position outcomes for 1–100 items, including duplicates |
 | POST | /measurements/convert | Decimal string, rounding flag and both effective rule IDs |
 
-Use these synthetic examples with a running service.
+These examples use the Quadlet's loopback port on the VPS. For the standalone JVM command above, use `http://127.0.0.1:8080/api/v1` instead.
 
 ```bash
-base=http://127.0.0.1:8080/api/v1
+base=http://127.0.0.1:8085/api/v1
 headers=(-H 'Process-Id: 01234567-89ab-4cde-8abc-0123456789ab' -H 'User-Id: example-actor')
 curl -sS "${headers[@]}" "$base/quantity-kinds/list?page=0&limit=20"
 curl -sS "${headers[@]}" "$base/measurement-units/list?quantityKind=LENGTH&isActive=true"

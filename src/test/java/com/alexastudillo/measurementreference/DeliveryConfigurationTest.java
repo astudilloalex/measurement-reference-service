@@ -44,31 +44,72 @@ class DeliveryConfigurationTest {
         });
     }
 
+    @Test void singlePrivateService() throws IOException {
+        String service = "measurement-reference-service";
+        try (var files = Files.list(Path.of("deploy"))) {
+            assertEquals(List.of(Path.of("deploy", service + ".container")),
+                files.filter(path -> path.toString().endsWith(".container")).toList());
+        }
+        String unit = read("deploy/" + service + ".container");
+        assertTrue(unit.contains("ContainerName=" + service + "\n"));
+        assertTrue(unit.contains("NetworkAlias=" + service + "\n"));
+        assertTrue(unit.contains("Image=localhost/" + service + ":1.0.0-"));
+        assertTrue(unit.contains("Network=internal-services.network"));
+        assertTrue(unit.contains("Network=postgresql.network"));
+        assertEquals(List.of("PublishPort=127.0.0.1:8085:8080/tcp"),
+            unit.lines().map(String::strip).filter(line -> line.startsWith("PublishPort")).toList());
+        assertFalse(unit.contains("measurement-migrate"));
+        assertTrue(unit.contains("User=1001:1001"));
+        assertTrue(unit.contains("NoNewPrivileges=true"));
+        assertTrue(unit.contains("DropCapability=all"));
+    }
+
+    @Test void distinctDatabaseSecrets() throws IOException {
+        String unit = read("deploy/measurement-reference-service.container");
+        assertTrue(unit.contains("EnvironmentFile=%h/deployment/env/measurement-reference-service.env"));
+        assertTrue(unit.contains("ReadOnly=true"));
+        assertTrue(unit.contains("Notify=healthy"));
+        assertTrue(unit.contains("HealthCmd=/bin/bash /app/ready.sh"));
+        assertFalse(unit.contains("PASSWORD="));
+        String env = read("deploy/measurement-reference-service.env.example");
+        String url = "postgresql://postgresql:5432/measurement_reference_service";
+        assertTrue(env.contains("DB_REACTIVE_URL=" + url));
+        assertTrue(env.contains("DB_JDBC_URL=jdbc:" + url));
+        assertTrue(env.contains("DB_USERNAME=measurement_reference_runtime"));
+        assertTrue(env.contains("FLYWAY_DB_USERNAME=measurement_reference_migration"));
+        assertTrue(env.contains("DB_PASSWORD=\n"));
+        assertTrue(env.contains("FLYWAY_DB_PASSWORD=\n"));
+    }
+
     @Test void runMigrationsBeforeServing() throws IOException {
-        String runtime = read("deploy/measurement.container");
-        assertTrue(runtime.contains("Requires=measurement-migrate.service"));
-        assertTrue(runtime.contains("After=measurement-migrate.service"));
-        assertTrue(runtime.contains("target=DATABASE_PASSWORD"));
-        assertFalse(runtime.contains("MIGRATION"));
-        assertFalse(runtime.contains("PublishPort"));
-        String migration = read("deploy/measurement-migrate.container");
-        assertTrue(migration.contains("Type=oneshot"));
-        assertTrue(migration.contains("target=MIGRATION_PASSWORD"));
-        assertFalse(migration.contains("DATABASE_PASSWORD"));
-        assertTrue(read("deploy/measurement.network").contains("Internal=true"));
+        assertFalse(Files.exists(Path.of("deploy/Containerfile.migrate")));
+        assertTrue(read(".containerignore").contains("!deploy/start.sh"));
+        String rollback = read("scripts/rollback.sh");
+        assertFalse(rollback.contains("Containerfile.migrate"));
+        assertFalse(rollback.contains("$name-migrate"));
+        for (String mode : List.of("jvm", "native")) {
+            String file = read("deploy/Containerfile." + mode);
+            assertTrue(file.contains("build/migration/ /migration/"));
+            assertTrue(file.contains("deploy/start.sh /app/start.sh"));
+            assertTrue(file.contains("deploy/ready.sh /app/ready.sh"));
+            assertTrue(file.contains("ENTRYPOINT [\"/bin/sh\",\"/app/start.sh\"]"));
+            assertTrue(file.contains(mode.equals("jvm") ? "CMD [\"java\",\"-jar\",\"quarkus-run.jar\"]"
+                : "CMD [\"/app/service\"]"));
+        }
     }
 
     @Test void inspectImagesAndArtifacts() throws IOException {
-        for (String mode : List.of("jvm","native","migrate")) {
+        for (String mode : List.of("jvm","native")) {
             String instructions = read("deploy/Containerfile."+mode);
             assertTrue(instructions.startsWith("FROM "));
             assertTrue(instructions.lines().findFirst().orElseThrow().matches(".*@sha256:[0-9a-f]{64}"));
-            assertTrue(instructions.contains("USER 10001"));
+            assertTrue(instructions.contains("USER 1001"));
             assertFalse(instructions.contains("COPY . "));
         }
         assertTrue(read(".containerignore").startsWith("**"));
         assertTrue(read("scripts/native.sh").contains("jdk-25@sha256:"));
         assertTrue(read("scripts/native.sh").contains("NATIVE_SMOKE=true"));
+        assertTrue(read("scripts/native.sh").contains("scripts/rollback.sh native"));
         assertTrue(read("scripts/rollback.sh").contains("deploy/provision.sql"));
         assertTrue(read("build.gradle.kts").contains("verifyArtifact"));
     }

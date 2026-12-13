@@ -1,4 +1,6 @@
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -16,11 +18,59 @@ def schema(sql):
 
 
 class Contracts(unittest.TestCase):
+    def test_fresh_install_keeps_the_original_ddl_and_uses_only_the_runtime_login(self):
+        original = (migrations / "V1__create_measurement_reference.sql").read_text()
+        baseline = migrations / "B1__create_measurement_reference.sql"
+        self.assertTrue(baseline.exists(), "Fresh installations still require the old reader role")
+        self.assertEqual(original.replace("TO measurement_reader;", "TO measurement_reference_runtime;"),
+                         baseline.read_text())
+
+    def test_provisioning_uses_two_service_logins(self):
+        provision = Path("deploy/provision.sql").read_text()
+        self.assertEqual(["measurement_reference_migration", "measurement_reference_runtime"],
+                         re.findall(r"CREATE ROLE (\w+) LOGIN", provision))
+        self.assertIn("CREATE DATABASE measurement_reference_service OWNER measurement_reference_migration", provision)
+        self.assertIn("GRANT USAGE ON SCHEMA public TO measurement_reference_runtime", provision)
+        self.assertNotIn("measurement_reader", provision)
+        self.assertNotIn("measurement_owner", provision)
+
+    def test_both_production_postgres_versions_are_exercised(self):
+        workflow = Path(".github/workflows/verify.yml").read_text()
+        self.assertIn("postgres: ['18', '19']", workflow)
+        self.assertIn("POSTGRES_VERSION: ${{ matrix.postgres }}", workflow)
+        for script in ("postgres.sh", "rollback.sh"):
+            self.assertIn("POSTGRES_VERSION", Path("scripts", script).read_text())
+
+    def test_catalog_environment_names(self):
+        runtime = Path("src/main/resources/application.properties").read_text()
+        flyway = Path("src/migration/java/Migrate.java").read_text()
+        for key in ("DB_USERNAME", "DB_REACTIVE_URL", "DB_PASSWORD"):
+            with self.subTest(key=key):
+                self.assertIn("${" + key + ":", runtime)
+        for key in ("FLYWAY_DB_USERNAME", "DB_JDBC_URL", "FLYWAY_DB_PASSWORD"):
+            with self.subTest(key=key):
+                self.assertIn('"' + key + '"', flyway)
+                self.assertNotIn(key, runtime)
+
+    def test_pgadmin_scripts(self):
+        path = Path("deploy/pgadmin")
+        login = (path / "01_roles.sql").read_text()
+        self.assertEqual(["measurement_reference_migration", "measurement_reference_runtime"],
+                         re.findall(r"CREATE ROLE (\w+) LOGIN", login))
+        database = (path / "02_database.sql").read_text()
+        self.assertEqual(1, database.count(";"))
+        self.assertIn("CREATE DATABASE measurement_reference_service", database)
+        grants = (path / "03_permissions.sql").read_text()
+        self.assertIn("current_database() <> 'measurement_reference_service'", grants)
+        self.assertIn("REVOKE ALL ON SCHEMA public FROM PUBLIC", grants)
+        self.assertNotIn("measurement_reader", login + database + grants)
+
     def test_coefficient_migration(self):
         from hashlib import sha256
         pinned = {
             "V1__create_measurement_reference.sql": "123163c7fcfc9def7959271d00f50c59cd3292a91d29f970ad69787160eab965",
             "V2__publish_catalog.sql": "ecc92d7e5d3d4dadf30d58f48399434ecc8b479605ed153039c984b2cbd260bc",
+            "V3__protect_exact_coefficients.sql": "42d1b7374793a627718a6ae876baaf900cdc704af824710a383c403babeb4ace",
         }
         for filename, digest in pinned.items():
             self.assertEqual(digest, sha256((migrations / filename).read_bytes()).hexdigest())
@@ -106,24 +156,89 @@ class Contracts(unittest.TestCase):
         self.assertIn("'[degF]', '100', '45967', '180'", sql)
         self.assertIn("'CORE', 'KG', false", sql)
 
+    def test_rollback_removes_its_anonymous_postgres_volume(self):
+        script = Path("scripts/rollback.sh").read_text()
+        self.assertIn('docker run --rm -d --name "$name-db"', script)
+        self.assertIn('docker rm -f "$name" "$name-db"', script)
+
     def test_deployment(self):
-        def check(runtime,ci):
-            self.assertNotIn("PublishPort",runtime)
-            self.assertNotIn("MIGRATION",runtime)
-            self.assertIn("Requires=measurement-migrate.service",runtime)
-            self.assertIn("After=measurement-migrate.service",runtime)
-            self.assertIn("./scripts/verify.sh postgres",ci)
-            self.assertIn("contents: read",ci)
-            self.assertNotIn("write",ci)
-            for action in re.findall("uses: (.+)",ci):
-                self.assertRegex(action,r"@\w{40}$")
-        runtime=Path("deploy/measurement.container")
-        self.assertTrue(runtime.exists(),"Missing private runtime")
-        unit=runtime.read_text()
-        workflow=Path(".github/workflows/verify.yml").read_text()
-        check(unit,workflow)
-        for defect in ["PublishPort=8080:8080","MIGRATION_PASSWORD=password"]:
-            with self.assertRaises(AssertionError): check(unit+defect,workflow)
-        with self.assertRaises(AssertionError): check(unit,workflow.replace("postgres","other"))
+        binding = "127.0.0.1:8085:8080/tcp"
+
+        def check(unit, ci):
+            self.assertEqual([binding], re.findall(r"^\s*PublishPort\s*=(.*)$", unit, re.M))
+            self.assertNotIn("PASSWORD=", unit)
+            self.assertNotIn("measurement-migrate", unit)
+            self.assertIn("ContainerName=measurement-reference-service\n", unit)
+            self.assertIn("NetworkAlias=measurement-reference-service\n", unit)
+            self.assertEqual(["internal-services.network", "postgresql.network"],
+                             re.findall(r"^Network=(.+)$", unit, re.M))
+            self.assertIn("./scripts/verify.sh postgres", ci)
+            self.assertIn("contents: read", ci)
+            self.assertNotIn("write", ci)
+            for action in re.findall("uses: (.+)", ci):
+                self.assertRegex(action, r"@\w{40}$")
+
+        deploy = Path("deploy")
+        self.assertEqual([], list(deploy.glob("*.network")), "Reuse the existing private networks")
+        runtime = deploy / "measurement-reference-service.container"
+        self.assertEqual([runtime], list(deploy.rglob("*.container")))
+        unit = runtime.read_text()
+        workflow = Path(".github/workflows/verify.yml").read_text()
+        check(unit, workflow)
+        for replacement in ["0.0.0.0:8085:8080/tcp", "127.0.0.1:8085:9000/tcp", "8085:8080/tcp"]:
+            with self.subTest(binding=replacement), self.assertRaises(AssertionError):
+                check(unit.replace(binding, replacement), workflow)
+        for defect in ["PublishPort=8080:8080", "PublishPort=127.0.0.1:9000:9000/tcp", "MIGRATION_PASSWORD=password",
+                       "Requires=measurement-migrate.service", "Network=host"]:
+            with self.assertRaises(AssertionError):
+                check(unit + "\n" + defect, workflow)
+        with self.assertRaises(AssertionError):
+            check(unit, workflow.replace("postgres", "other"))
+
+    def start_container(self, status, **overrides):
+        entrypoint = Path("deploy/start.sh")
+        self.assertTrue(entrypoint.is_file(), "Missing automatic Flyway startup")
+        with tempfile.TemporaryDirectory() as folder:
+            java = Path(folder) / "java"
+            java.write_text("""#!/bin/sh
+set -eu
+test "$3" = Migrate
+test "$FLYWAY_DB_PASSWORD" = migration
+test "$DB_JDBC_URL" = jdbc:postgresql://postgresql:5432/measurement_reference_service
+test -z "${DB_PASSWORD+x}${DATABASE_PASSWORD+x}${DB_REACTIVE_URL+x}${DB_USERNAME+x}"
+test -z "${MIGRATION_TARGET+x}"
+echo migrating
+exit "$STATUS"
+""")
+            java.chmod(0o700)
+            env = dict(PATH=folder + ":/usr/bin:/bin", STATUS=str(status), MIGRATION_TARGET="2",
+                       DB_USERNAME="measurement_reference_runtime", DB_PASSWORD="runtime",
+                       DB_REACTIVE_URL="postgresql://postgresql:5432/measurement_reference_service",
+                       DB_JDBC_URL="jdbc:postgresql://postgresql:5432/measurement_reference_service",
+                       FLYWAY_DB_USERNAME="measurement_reference_migration", FLYWAY_DB_PASSWORD="migration",
+                       MIGRATION_PASSWORD="legacy", MIGRATION_URL="legacy", DATABASE_PASSWORD="legacy")
+            env.update(overrides)
+            return subprocess.run(["/bin/sh", str(entrypoint), "/usr/bin/env"], env=env,
+                                  capture_output=True, text=True)
+
+    def test_startup_requires_two_distinct_secrets(self):
+        for password in ("", "runtime"):
+            with self.subTest(password=password):
+                result = self.start_container(0, FLYWAY_DB_PASSWORD=password, MIGRATION_PASSWORD="")
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual("", result.stdout)
+
+    def test_flyway_failure_blocks_http_startup(self):
+        result = self.start_container(23)
+        self.assertEqual(23, result.returncode, result.stderr)
+        self.assertEqual("migrating\n", result.stdout)
+
+    def test_http_starts_after_flyway_without_migration_credentials(self):
+        result = self.start_container(0)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(result.stdout.startswith("migrating\n"))
+        self.assertIn("DB_PASSWORD=runtime\n", result.stdout)
+        self.assertIn("DB_USERNAME=measurement_reference_runtime\n", result.stdout)
+        self.assertNotRegex(result.stdout, "FLYWAY|MIGRATION|DB_JDBC_URL|=migration")
 
 if __name__ == "__main__": unittest.main()

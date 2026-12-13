@@ -29,6 +29,8 @@ The wrapper script fetches `com.alexastudillo.libraries:api-response-quarkus:1.0
 
 ## Start on a private network
 
+A push to main triggers the [native deployment workflow](deploy/README.md#github-actions-deployment). Configure the production environment and provision the dedicated database before merging. Pull requests validate the release without publishing or deploying.
+
 Provision `measurement_reference_service` with the [pgAdmin scripts or psql](docs/database.md#provision-and-migrate). There are two logins. `measurement_reference_migration` owns the database and runs Flyway. `measurement_reference_runtime` can read the four catalog tables. An existing installation should follow the [upgrade procedure](docs/database.md#upgrade-the-original-database) before switching credentials.
 
 For Podman, deploy the single [measurement-reference-service Quadlet](deploy/README.md#rootless-quadlet) with its [environment file](deploy/measurement-reference-service.env.example). Flyway runs automatically before the API starts. No separate migration container or manual migration command is needed.

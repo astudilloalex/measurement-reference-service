@@ -1,5 +1,9 @@
 """Inspect built outputs after Quarkus packaging, without a container engine."""
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 import zipfile
 from pathlib import Path
@@ -27,6 +31,42 @@ class ArtifactTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_runtime([], "quarkus.datasource.password=" + unsafe)
 
+    def reject_startup(self, root, expected, **overrides):
+        env = dict(PATH=os.environ["PATH"], DB_PASSWORD="runtime-secret", FLYWAY_DB_PASSWORD="migration-secret",
+                   DB_JDBC_URL="jdbc:postgresql://127.0.0.1:1/invalid", QUARKUS_HTTP_PORT="0",
+                   DB_REACTIVE_URL="postgresql://127.0.0.1:1/invalid", QUARKUS_MANAGEMENT_PORT="0")
+        result = subprocess.run(["java", "-jar", str(root / "quarkus-run.jar")], env={**env, **overrides},
+                                capture_output=True, text=True, timeout=12)
+        log = result.stdout + result.stderr
+        self.assertNotIn("runtime-secret", log)
+        self.assertNotIn("migration-secret", log)
+        self.assertNotEqual(0, result.returncode)
+        self.assertNotIn("Listening on:", log)
+        self.assertIn(expected, log)
+
+    def test_startup_requires_distinct_logins_and_secrets(self):
+        for change in (dict(FLYWAY_DB_PASSWORD=""), dict(DB_PASSWORD=""), dict(FLYWAY_DB_PASSWORD="runtime-secret"),
+                       dict(DB_USERNAME="measurement_reference_migration")):
+            with self.subTest(change=change):
+                self.reject_startup(Path("build/quarkus-app"), "Distinct database logins and passwords required", **change)
+
+    def test_flyway_failure_blocks_http_startup(self):
+        self.reject_startup(Path("build/quarkus-app"), "Connection to 127.0.0.1:1 refused")
+
+    def test_baseline_tampering_blocks_startup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "app"
+            shutil.copytree("build/quarkus-app", root)
+            app, = (root / "app").glob("*.jar")
+            with zipfile.ZipFile(app) as original, zipfile.ZipFile(app.with_suffix(".tmp"), "w") as altered:
+                for entry in original.infolist():
+                    content = original.read(entry)
+                    if entry.filename.startswith("db/migration/B1__"):
+                        content += b"\n-- tampered"
+                    altered.writestr(entry, content)
+            app.with_suffix(".tmp").replace(app)
+            self.reject_startup(root, "Baseline checksum mismatch")
+
     def test_packed_application(self):
         root = Path("build/quarkus-app")
         self.assertTrue((root / "quarkus-run.jar").is_file())
@@ -36,18 +76,21 @@ class ArtifactTest(unittest.TestCase):
             self.assertIn("META-INF/openapi.yaml", jar.namelist())
             self.assertTrue(any(p.endswith("/Resources.class") for p in jar.namelist()))
         libs = list((root / "lib/main").glob("*.jar"))
-        self.assertFalse(any(re.search("flyway|rabbitmq|postgresql.postgresql-", p.name) for p in libs))
+        self.assertFalse(any("rabbitmq" in p.name for p in libs))
+        for library in ("quarkus-flyway", "flyway-core", "flyway-database-postgresql", "postgresql.postgresql"):
+            self.assertEqual(1, sum(bool(re.search(re.escape(library) + r"-[0-9]", p.name)) for p in libs), library)
         adapter, = [p for p in libs if "api-response-quarkus-" in p.name]
         with zipfile.ZipFile(adapter) as jar:
             self.assertTrue(any(p.endswith("/ApiResponseReflectionConfiguration.class") for p in jar.namelist()))
 
-    def test_migration_distribution(self):
-        root = Path("build/migration")
-        self.assertTrue((root / "Migrate.class").is_file())
-        self.assertTrue(any((root / "lib").glob("flyway-database-postgresql-*.jar")))
-        self.assertTrue(any((root / "lib").glob("postgresql-*.jar")))
-        for source in Path("src/main/resources/db/migration").glob("*.sql"):
-            self.assertEqual(source.read_bytes(), (root / "sql" / source.name).read_bytes())
+    def test_migrations_are_embedded_in_quarkus(self):
+        app, = Path("build/quarkus-app/app").glob("*.jar")
+        with zipfile.ZipFile(app) as jar:
+            for source in Path("src/main/resources/db/migration").glob("*.sql"):
+                self.assertEqual(source.read_bytes(), jar.read("db/migration/" + source.name))
+        self.assertNotIn("migrationDist", Path("build.gradle.kts").read_text())
+        for context in (".dockerignore", ".containerignore"):
+            self.assertNotIn("!build/migration", Path(context).read_text())
 
 
 if __name__ == "__main__":

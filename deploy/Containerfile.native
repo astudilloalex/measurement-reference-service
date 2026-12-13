@@ -1,9 +1,6 @@
-FROM docker.io/library/eclipse-temurin:25-jre@sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a
-WORKDIR /app
-COPY --chown=1001:1001 build/migration/ /migration/
-COPY --chown=1001:1001 deploy/start.sh /app/start.sh
-COPY --chown=1001:1001 deploy/ready.sh /app/ready.sh
-COPY --chown=1001:1001 build/*-runner /app/service
-USER 1001:1001
-ENTRYPOINT ["/bin/sh","/app/start.sh"]
-CMD ["/app/service"]
+FROM registry.access.redhat.com/ubi9/ubi-minimal:9.7@sha256:907b68736aa798b2d38255b7aa070b2a70acb90803864a40f05d0ec47556ddd0
+WORKDIR /work
+COPY --chown=1001:0 build/*-runner /work/application
+USER 1001
+EXPOSE 8080 9000
+ENTRYPOINT ["/work/application", "-Dquarkus.http.host=0.0.0.0"]

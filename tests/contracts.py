@@ -1,6 +1,4 @@
 import re
-import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -43,14 +41,14 @@ class Contracts(unittest.TestCase):
 
     def test_catalog_environment_names(self):
         runtime = Path("src/main/resources/application.properties").read_text()
-        flyway = Path("src/migration/java/Migrate.java").read_text()
         for key in ("DB_USERNAME", "DB_REACTIVE_URL", "DB_PASSWORD"):
             with self.subTest(key=key):
                 self.assertIn("${" + key + ":", runtime)
         for key in ("FLYWAY_DB_USERNAME", "DB_JDBC_URL", "FLYWAY_DB_PASSWORD"):
             with self.subTest(key=key):
-                self.assertIn('"' + key + '"', flyway)
-                self.assertNotIn(key, runtime)
+                self.assertIn("${" + key + ":", runtime)
+        self.assertIn("quarkus.flyway.migrate-at-start=true", runtime)
+        self.assertIn("quarkus.flyway.validate-on-migrate=true", runtime)
 
     def test_pgadmin_scripts(self):
         path = Path("deploy/pgadmin")
@@ -90,12 +88,19 @@ class Contracts(unittest.TestCase):
 
     def test_upgrade_checks(self):
         script = Path("scripts/postgres.sh").read_text()
-        self.assertIn("MIGRATION_TARGET=2 ./gradlew migrate", script)
+        self.assertIn("MIGRATION_TARGET=2 ./gradlew migrateFixture", script)
         self.assertIn('cmp "$tmp/v2" "$tmp/base"', script)
         self.assertIn('cmp "$tmp/history" "$tmp/history-after"', script)
         for field in ("multiplier", "offset", "denominator"):
             self.assertIn(f"reject_revision fractional_{field}", script)
             self.assertIn(f"reject_revision oversized_{field}", script)
+
+    def test_legacy_history_runs_through_the_packaged_service(self):
+        script = Path("tests/role-upgrade.sh").read_text()
+        self.assertIn("java -jar build/quarkus-app/quarkus-run.jar", script)
+        self.assertIn("/q/health/ready", script)
+        self.assertLess(script.index('snapshot measurement >'), script.index("java -jar"))
+        self.assertLess(script.index("java -jar"), script.index('snapshot "$catalog" >'))
 
     def test_schema(self):
         path = migrations / "V1__create_measurement_reference.sql"
@@ -105,7 +110,8 @@ class Contracts(unittest.TestCase):
         for clause in ("ON DELETE RESTRICT", "BEFORE UPDATE OR DELETE", "check_coefficient"):
             with self.assertRaises(AssertionError):
                 schema(sql.replace(clause, ""))
-        self.assertNotIn("MIGRATION_PASSWORD", Path("src/main/resources/application.properties").read_text())
+        runtime = Path("src/main/resources/application.properties").read_text()
+        self.assertNotIn("MIGRATION_PASSWORD", re.search(r"quarkus.datasource.password=(.*)", runtime)[1])
 
 
     def test_dbml(self):
@@ -131,6 +137,7 @@ class Contracts(unittest.TestCase):
         script = Path("scripts/postgres.sh").read_text()
         for command in ("pg_dump", "pg_restore", "cmp", "tests/packaged.py", "pg_stat_statements"):
             self.assertIn(command, script)
+        self.assertIn('export FLYWAY_DB_PASSWORD="$MIGRATION_PASSWORD" DB_JDBC_URL="$MIGRATION_URL"', script)
         self.assertIn("unset MIGRATION_PASSWORD MIGRATION_URL", script)
         self.assertLess(script.index("unset MIGRATION_PASSWORD"), script.index("java -jar"))
         self.assertIn("trap cleanup EXIT", script)
@@ -160,6 +167,17 @@ class Contracts(unittest.TestCase):
         script = Path("scripts/rollback.sh").read_text()
         self.assertIn('docker run --rm -d --name "$name-db"', script)
         self.assertIn('docker rm -f "$name" "$name-db"', script)
+
+    def test_rollback_rehearses_a_real_quarkus_upgrade(self):
+        script = Path("scripts/rollback.sh").read_text()
+        self.assertNotIn("/migration/sql", script)
+        self.assertNotIn("migrationDist", script)
+        self.assertIn("V999__compatible_index.sql", script)
+        self.assertIn("flyway_schema_history", script)
+        self.assertIn("pg_stat_activity", script)
+        self.assertIn("tests/roles.sql", script)
+        self.assertIn("/work/application", script)
+        self.assertIn("checksum mismatch", script)
 
     def test_deployment(self):
         binding = "127.0.0.1:8085:8080/tcp"
@@ -195,50 +213,15 @@ class Contracts(unittest.TestCase):
         with self.assertRaises(AssertionError):
             check(unit, workflow.replace("postgres", "other"))
 
-    def start_container(self, status, **overrides):
-        entrypoint = Path("deploy/start.sh")
-        self.assertTrue(entrypoint.is_file(), "Missing automatic Flyway startup")
-        with tempfile.TemporaryDirectory() as folder:
-            java = Path(folder) / "java"
-            java.write_text("""#!/bin/sh
-set -eu
-test "$3" = Migrate
-test "$FLYWAY_DB_PASSWORD" = migration
-test "$DB_JDBC_URL" = jdbc:postgresql://postgresql:5432/measurement_reference_service
-test -z "${DB_PASSWORD+x}${DATABASE_PASSWORD+x}${DB_REACTIVE_URL+x}${DB_USERNAME+x}"
-test -z "${MIGRATION_TARGET+x}"
-echo migrating
-exit "$STATUS"
-""")
-            java.chmod(0o700)
-            env = dict(PATH=folder + ":/usr/bin:/bin", STATUS=str(status), MIGRATION_TARGET="2",
-                       DB_USERNAME="measurement_reference_runtime", DB_PASSWORD="runtime",
-                       DB_REACTIVE_URL="postgresql://postgresql:5432/measurement_reference_service",
-                       DB_JDBC_URL="jdbc:postgresql://postgresql:5432/measurement_reference_service",
-                       FLYWAY_DB_USERNAME="measurement_reference_migration", FLYWAY_DB_PASSWORD="migration",
-                       MIGRATION_PASSWORD="legacy", MIGRATION_URL="legacy", DATABASE_PASSWORD="legacy")
-            env.update(overrides)
-            return subprocess.run(["/bin/sh", str(entrypoint), "/usr/bin/env"], env=env,
-                                  capture_output=True, text=True)
+    def test_only_quarkus_starts_in_production(self):
+        for mode in ("native", "jvm"):
+            with self.subTest(mode=mode):
+                file = Path("deploy/Containerfile." + mode).read_text()
+                self.assertNotIn("start.sh", file)
+                self.assertNotIn("migration", file)
+                self.assertNotIn("/bin/sh", file)
+        self.assertNotIn("migrationDist", Path("scripts/native.sh").read_text())
+        self.assertFalse(Path("src/migration/java/Migrate.java").exists())
 
-    def test_startup_requires_two_distinct_secrets(self):
-        for password in ("", "runtime"):
-            with self.subTest(password=password):
-                result = self.start_container(0, FLYWAY_DB_PASSWORD=password, MIGRATION_PASSWORD="")
-                self.assertNotEqual(0, result.returncode)
-                self.assertEqual("", result.stdout)
-
-    def test_flyway_failure_blocks_http_startup(self):
-        result = self.start_container(23)
-        self.assertEqual(23, result.returncode, result.stderr)
-        self.assertEqual("migrating\n", result.stdout)
-
-    def test_http_starts_after_flyway_without_migration_credentials(self):
-        result = self.start_container(0)
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertTrue(result.stdout.startswith("migrating\n"))
-        self.assertIn("DB_PASSWORD=runtime\n", result.stdout)
-        self.assertIn("DB_USERNAME=measurement_reference_runtime\n", result.stdout)
-        self.assertNotRegex(result.stdout, "FLYWAY|MIGRATION|DB_JDBC_URL|=migration")
 
 if __name__ == "__main__": unittest.main()

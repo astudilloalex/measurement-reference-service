@@ -6,7 +6,9 @@ version=${POSTGRES_VERSION:-19}
 [[ $version =~ ^(18|19)([.][0-9]+)?$ ]] || exit 2
 tmp=$(mktemp -d)
 db=
+app=
 cleanup() {
+    if [[ -n $app ]]; then kill "$app" 2>/dev/null || true; fi
     if [[ -n $db ]]; then docker rm -f "$db" >/dev/null; fi
     rm -rf "$tmp"
 }
@@ -20,11 +22,12 @@ port=$(docker port "$db" 5432/tcp | sed -n 's/^127[.]0[.]0[.]1://p')
 [[ $port =~ ^[0-9]+$ ]] || exit 2
 catalog=measurement_reference_service
 FLYWAY_DB_PASSWORD=$(openssl rand -hex 16)
-export FLYWAY_DB_PASSWORD
-unset MIGRATION_TARGET MIGRATION_DIR FLYWAY_DB_USERNAME
+DB_PASSWORD=$(openssl rand -hex 16)
+export FLYWAY_DB_PASSWORD DB_PASSWORD
+unset MIGRATION_TARGET MIGRATION_DIR FLYWAY_DB_USERNAME DB_USERNAME
 sql() { docker exec -i "$db" psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d "$1" "${@:2}"; }
 migrate() {
-    DB_JDBC_URL="jdbc:postgresql://127.0.0.1:$port/$1" ./gradlew migrate
+    DB_JDBC_URL="jdbc:postgresql://127.0.0.1:$port/$1" ./gradlew migrateFixture
 }
 snapshot() {
     sql "$1" <<'SQL'
@@ -49,10 +52,12 @@ preflight() {
 sql "$catalog" -c 'GRANT CREATE ON SCHEMA public TO measurement_reference_runtime'
 [[ $(preflight) == f ]]
 sql "$catalog" -c 'REVOKE CREATE ON SCHEMA public FROM measurement_reference_runtime'
-docker exec -i -e FLYWAY_DB_PASSWORD "$db" psql -Xq -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+docker exec -i -e FLYWAY_DB_PASSWORD -e DB_PASSWORD "$db" psql -Xq -v ON_ERROR_STOP=1 -U postgres <<'SQL'
 \getenv password FLYWAY_DB_PASSWORD
+\getenv reader DB_PASSWORD
 SET password_encryption='scram-sha-256';
 ALTER ROLE measurement_reference_migration PASSWORD :'password';
+ALTER ROLE measurement_reference_runtime PASSWORD :'reader';
 SQL
 migrate "$catalog"
 sql "$catalog" <tests/roles.sql
@@ -72,8 +77,7 @@ GRANT USAGE ON SCHEMA public TO measurement_reader;
 SQL
 mkdir "$tmp/original"
 cp src/main/resources/db/migration/V[123]__*.sql "$tmp/original/"
-./gradlew migrationDist
-java -cp 'build/migration/lib/*' tests/OriginalCatalog.java "$port" "$tmp/original"
+MIGRATION_DIR="$tmp/original" FLYWAY_DB_USERNAME=measurement_owner migrate measurement
 snapshot measurement >"$tmp/before"
 
 sql postgres <<'SQL'
@@ -83,7 +87,26 @@ ALTER ROLE measurement_reader RENAME TO measurement_reference_runtime;
 ALTER DATABASE measurement RENAME TO measurement_reference_service;
 COMMIT;
 SQL
-migrate "$catalog"
+# Exercise today's packaged Quarkus against the Flyway history of the old release.
+./scripts/verify.sh quarkusBuild
+export DB_REACTIVE_URL="postgresql://127.0.0.1:$port/$catalog"
+export DB_JDBC_URL="jdbc:$DB_REACTIVE_URL"
+QUARKUS_HTTP_HOST=127.0.0.1 QUARKUS_MANAGEMENT_HOST=127.0.0.1 QUARKUS_HTTP_PORT=0 QUARKUS_MANAGEMENT_PORT=0 \
+    java -jar build/quarkus-app/quarkus-run.jar >"$tmp/startup" 2>&1 &
+app=$!
+for i in {1..40}; do
+    kill -0 "$app" 2>/dev/null || break
+    health=$(sed -n 's/.*Management interface listening on http:\/\/127[.]0[.]0[.]1:\([0-9]*\).*/\1/p' "$tmp/startup")
+    if [[ -n $health ]] && curl -fs "http://127.0.0.1:$health/q/health/ready" >/dev/null; then break; fi
+    sleep 1
+done
+if [[ -z ${health:-} ]] || ! curl -fs "http://127.0.0.1:$health/q/health/ready" >/dev/null; then
+    cat "$tmp/startup" >&2
+    exit 1
+fi
+kill "$app"
+wait "$app" || [[ $? == 143 ]]
+app=
 snapshot "$catalog" >"$tmp/after"
 cmp "$tmp/before" "$tmp/after"
 [[ $(preflight) == t ]]

@@ -69,7 +69,8 @@ class DeliveryConfigurationTest {
         assertTrue(unit.contains("EnvironmentFile=%h/deployment/env/measurement-reference-service.env"));
         assertTrue(unit.contains("ReadOnly=true"));
         assertTrue(unit.contains("Notify=healthy"));
-        assertTrue(unit.contains("HealthCmd=/bin/bash /app/ready.sh"));
+        assertTrue(unit.contains("HealthCmd=/usr/bin/curl --fail --silent --show-error --max-time 3"
+            + " --output /dev/null http://127.0.0.1:9000/q/health/ready\n"));
         assertFalse(unit.contains("PASSWORD="));
         String env = read("deploy/measurement-reference-service.env.example");
         String url = "postgresql://postgresql:5432/measurement_reference_service";
@@ -81,21 +82,29 @@ class DeliveryConfigurationTest {
         assertTrue(env.contains("FLYWAY_DB_PASSWORD=\n"));
     }
 
-    @Test void runMigrationsBeforeServing() throws IOException {
+    @Test void startQuarkusDirectlyInBothImages() throws IOException {
         assertFalse(Files.exists(Path.of("deploy/Containerfile.migrate")));
-        assertTrue(read(".containerignore").contains("!deploy/start.sh"));
+        assertFalse(Files.exists(Path.of("deploy/start.sh")));
         String rollback = read("scripts/rollback.sh");
         assertFalse(rollback.contains("Containerfile.migrate"));
         assertFalse(rollback.contains("$name-migrate"));
         for (String mode : List.of("jvm", "native")) {
             String file = read("deploy/Containerfile." + mode);
-            assertTrue(file.contains("build/migration/ /migration/"));
-            assertTrue(file.contains("deploy/start.sh /app/start.sh"));
-            assertTrue(file.contains("deploy/ready.sh /app/ready.sh"));
-            assertTrue(file.contains("ENTRYPOINT [\"/bin/sh\",\"/app/start.sh\"]"));
-            assertTrue(file.contains(mode.equals("jvm") ? "CMD [\"java\",\"-jar\",\"quarkus-run.jar\"]"
-                : "CMD [\"/app/service\"]"));
+            assertFalse(file.contains("/migration"));
+            assertFalse(file.contains("start.sh"));
+            assertFalse(file.contains("CMD "));
+            assertTrue(file.contains("EXPOSE 8080 9000"));
         }
+        assertTrue(read("deploy/Containerfile.jvm").contains("ENTRYPOINT [\"java\", \"-jar\", \"quarkus-run.jar\"]"));
+    }
+
+    @Test void nativeImageMatchesProductCatalog() throws IOException {
+        String file = read("deploy/Containerfile.native");
+        assertTrue(file.startsWith("FROM registry.access.redhat.com/ubi9/ubi-minimal:9.7@sha256:"));
+        assertTrue(file.contains("WORKDIR /work"));
+        assertEquals(List.of("COPY --chown=1001:0 build/*-runner /work/application"),
+            file.lines().filter(line -> line.startsWith("COPY ")).toList());
+        assertTrue(file.contains("ENTRYPOINT [\"/work/application\", \"-Dquarkus.http.host=0.0.0.0\"]"));
     }
 
     @Test void inspectImagesAndArtifacts() throws IOException {

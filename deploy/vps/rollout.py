@@ -89,7 +89,7 @@ def verify(expected_id, network):
         raise ValueError("Unexpected service networks")
     if {k: v for k, v in settings["Ports"].items() if v} != PORTS:
         raise ValueError("Unexpected ports")
-    run("podman", "exec", APP, "/bin/bash", "/app/ready.sh")
+    run("podman", "healthcheck", "run", APP)
     probe()
     run("systemctl", "--user", "is-active", "--quiet", SERVICE)
 
@@ -130,7 +130,7 @@ def restore(files, unit):
         run("systemctl", "--user", "daemon-reload")
     else:
         restart()
-        run("podman", "exec", APP, "/bin/bash", "/app/ready.sh")
+        run("podman", "healthcheck", "run", APP)
 
 
 def switch(files, unit, expected_id, network):

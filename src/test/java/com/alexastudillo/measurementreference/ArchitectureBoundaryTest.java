@@ -55,6 +55,15 @@ class ArchitectureBoundaryTest {
         }
     }
 
+    @Test void jdbcAndFlywayStayInStartup() {
+        var code = new ClassFileImporter().withImportOption(new ImportOption.DoNotIncludeTests())
+            .importPackagesOf(getClass());
+        noClasses().that().resideOutsideOfPackage(ROOT + "infrastructure.startup..")
+            .should().dependOnClassesThat().resideInAnyPackage("java.sql..", "javax.sql..",
+                "org.flywaydb..", "io.quarkus.flyway..", "io.agroal..", ROOT + "infrastructure.startup..")
+            .check(code);
+    }
+
     @Test void boundaries() {
         var code = new ClassFileImporter().withImportOption(new ImportOption.DoNotIncludeTests())
             .importPackagesOf(getClass());

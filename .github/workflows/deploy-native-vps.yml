@@ -1,0 +1,125 @@
+name: Deploy native image to VPS
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measurement-release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Test the native image and rollout
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      image_id: ${{ steps.save.outputs.image_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+      - name: Check release safeguards and migration upgrades
+        run: |
+          bash -n deploy/vps/deliver.sh
+          ./scripts/verify.sh
+          POSTGRES_VERSION=18 bash tests/role-upgrade.sh
+          POSTGRES_VERSION=19 bash tests/role-upgrade.sh
+          ./gradlew --stop
+      - name: Build and exercise one native image on PostgreSQL 18 and 19
+        env:
+          NATIVE_RELEASE: 'true'
+        run: ./scripts/verify.sh native
+      - name: Save the tested artifact
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        id: save
+        run: |
+          docker save measurement-reference-service:ci -o measurement.tar
+          echo "image_id=$(docker image inspect --format '{{.Id}}' measurement-reference-service:ci)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: measurement-image-${{ github.sha }}
+          path: measurement.tar
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    name: Publish the tested image to GHCR
+    needs: validate
+    if: github.repository == 'astudilloalex/measurement-reference-service' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: measurement-image-${{ github.sha }}
+      - id: push
+        name: Check the commit and publish immutable deployment reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_ID: ${{ needs.validate.outputs.image_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker load -i measurement.tar
+          test "$(docker image inspect --format '{{.Id}}' measurement-reference-service:ci)" = "$EXPECTED_ID"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image="$repo:sha-$GITHUB_SHA"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$EXPECTED_ID" "$image"
+          docker push "$image" | tee push.log
+          digest=$(awk '/digest: sha256:/ {print $3}' push.log)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker tag "$EXPECTED_ID" "$repo:latest"
+          docker push "$repo:latest"
+          echo "image=$repo@$digest" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Install the verified digest on the VPS
+    needs: publish
+    if: github.repository == 'astudilloalex/measurement-reference-service' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Reject superseded releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+      - name: Install and verify the private service
+        env:
+          IMAGE_REFERENCE: ${{ needs.publish.outputs.image }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          FLYWAY_DB_PASSWORD: ${{ secrets.FLYWAY_DB_PASSWORD }}
+          DB_USERNAME: ${{ vars.DB_USERNAME }}
+          FLYWAY_DB_USERNAME: ${{ vars.FLYWAY_DB_USERNAME }}
+          DB_REACTIVE_URL: ${{ vars.DB_REACTIVE_URL }}
+          DB_JDBC_URL: ${{ vars.DB_JDBC_URL }}
+          POSTGRES_CONTAINER: ${{ vars.POSTGRES_CONTAINER }}
+        run: bash deploy/vps/deliver.sh

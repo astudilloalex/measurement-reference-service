@@ -33,7 +33,7 @@ cp build.gradle.kts settings.gradle.kts gradle.properties "$tmp/"
 cp -P .containerignore .dockerignore "$tmp/"
 cp deploy/Containerfile.jvm deploy/ready.sh "$tmp/deploy/"
 echo 'CREATE INDEX smoke_kind_name ON quantity_kinds(name);' > "$tmp/src/main/resources/db/migration/V999__compatible_index.sql"
-ln -s "$PWD/.deps" "$tmp/.deps"
+if [[ -z ${API_RESPONSE_CHECKOUT:-} ]]; then cp -R .deps "$tmp/"; fi
 ./gradlew -p "$tmp" quarkusBuild
 docker build -q -t "$name:candidate" -f "$tmp/deploy/Containerfile.jvm" "$tmp"
 

@@ -70,5 +70,164 @@ class ProductionConfig(unittest.TestCase):
             self.assertFalse(self.file.exists())
 
 
+class Rollout(unittest.TestCase):
+    def setUp(self):
+        self.assertTrue((VPS / "rollout.py").exists(), "Missing transactional VPS installer")
+        sys.path.insert(0, str(VPS))
+        self.addCleanup(sys.path.pop, 0)
+        import rollout
+        self.module = rollout
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.stage = self.root / "stage"
+        self.stage.mkdir()
+        self.env = self.root / "deployment/env" / (APP + ".env")
+        self.unit = self.root / ".config/containers/systemd" / (APP + ".container")
+        self.template = (Path("deploy") / self.unit.name).read_bytes()
+        (self.stage / self.unit.name).write_bytes(self.template)
+        with mock.patch.dict(os.environ, SECRETS, clear=True):
+            rollout.config.render(self.stage / self.env.name)
+        self.calls = []
+        self.mode = ""
+        self.restart_count = 0
+        self.patch("run", self.command)
+        self.patch("probe", self.probe)
+        self.patch("platform", mock.Mock(machine=lambda: "x86_64"))
+        self.patch("SETTINGS", self.root / ".config/containers")
+        home = mock.patch.object(Path, "home", return_value=self.root)
+        home.start()
+        self.addCleanup(home.stop)
+
+    def patch(self, name, value):
+        change = mock.patch.object(self.module, name, value)
+        change.start()
+        self.addCleanup(change.stop)
+
+    def command(self, *args, **kwargs):
+        self.calls.append(args)
+        self.assertNotIn(SECRETS["DB_PASSWORD"], str(args))
+        self.assertNotIn(SECRETS["FLYWAY_DB_PASSWORD"], str(args))
+        if self.mode in args:
+            raise RuntimeError("Simulated failure")
+        if "restart" in args:
+            self.assertEqual(APP + ".service", args[-1])
+            self.restart_count += 1
+            if self.mode == "activation" and self.restart_count == 1:
+                raise RuntimeError("New service failed")
+        if "psql" in args:
+            self.assertIn("PGPASSWORD", args)
+            self.assertIn(kwargs["env"]["PGPASSWORD"], SECRETS.values())
+            return "f" if self.mode == "permissions" else "t"
+        if "inspect" in args:
+            return self.inspection(args)
+        return ""
+
+    def inspection(self, args):
+        if "image" in args:
+            return '[{"Id":"image-id"}]'
+        if args[-1] == "postgresql":
+            return '[{"NetworkSettings":{"Networks":{"systemd-postgresql":{}}}}]'
+        import json
+        settings = {"Networks": {"internal-services": {}, "systemd-postgresql": {}},
+                    "Ports": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8085"}]}}
+        if self.mode == "public":
+            settings["Ports"]["8080/tcp"][0]["HostIp"] = "0.0.0.0"
+        if self.mode == "management":
+            settings["Ports"]["9000/tcp"] = [{"HostIp": "127.0.0.1", "HostPort": "9000"}]
+        return json.dumps([{"Image": "old" if self.mode == "stale" else "image-id",
+                            "State": {"Running": True}, "NetworkSettings": settings}])
+
+    def probe(self):
+        if self.mode == "lookup":
+            raise RuntimeError("Wrong catalog")
+
+    def install(self, image=IMAGE, database="postgresql"):
+        self.module.deploy(self.stage, image, database)
+
+    def previous(self):
+        for path in [self.unit, self.env]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"previous")
+            path.chmod(0o600)
+
+    def test_installs_one_digest_only_after_preflight_and_pull(self):
+        self.install()
+        self.assertIn("Image=" + IMAGE + "\n", self.unit.read_text())
+        self.assertIn("PublishPort=127.0.0.1:8085:8080/tcp", self.unit.read_text())
+        self.assertEqual(0o600, self.env.stat().st_mode & 0o777)
+        self.assertEqual(0o600, self.unit.stat().st_mode & 0o777)
+        self.assertEqual(1, self.restart_count)
+        labels = [arg for args in self.calls for arg in args]
+        self.assertLess(labels.index("psql"), labels.index("pull"))
+        self.assertLess(labels.index("pull"), labels.index("restart"))
+        self.assertIn("/app/ready.sh", labels)
+        self.assertIn("is-active", labels)
+        self.assertNotIn("run", labels)
+
+    def test_bad_image_or_database_never_starts_rollout(self):
+        for image in [IMAGE.replace("astudilloalex", "other"), IMAGE.split("@")[0] + ":latest"]:
+            with self.assertRaises(ValueError):
+                self.install(image)
+        with self.assertRaises(ValueError):
+            self.install(database="--privileged")
+        (self.stage / self.env.name).chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertEqual([], self.calls)
+
+    def test_preflight_or_pull_failure_leaves_current_service_running(self):
+        self.previous()
+        for self.mode in ["permissions", "pull"]:
+            with self.assertRaises((ValueError, RuntimeError)):
+                self.install()
+            self.assertFalse(any("systemctl" in args for args in self.calls))
+            self.assertEqual(b"previous", self.unit.read_bytes())
+            self.assertEqual(b"previous", self.env.read_bytes())
+
+    def test_first_install_fails_closed(self):
+        self.mode = "activation"
+        with self.assertRaises(RuntimeError):
+            self.install()
+        self.assertFalse(self.unit.exists())
+        self.assertFalse(self.env.exists())
+        self.assertEqual(1, self.restart_count)
+        self.assertIn(("systemctl", "--user", "stop", APP + ".service"), self.calls)
+
+    def test_rollback_restores_both_files_and_restarts_previous_release(self):
+        self.previous()
+        for self.mode in ["activation", "stale", "public", "management", "lookup"]:
+            with self.subTest(reason=self.mode), self.assertRaises((ValueError, RuntimeError)):
+                self.restart_count = 0
+                self.install()
+            self.assertEqual(2, self.restart_count)
+            self.assertEqual(b"previous", self.unit.read_bytes())
+            self.assertEqual(b"previous", self.env.read_bytes())
+
+
+class HealthProbe(unittest.TestCase):
+    def test_probe_verifies_headers_and_catalog_without_redirects(self):
+        self.assertTrue((VPS / "rollout.py").exists(), "Missing deployed API check")
+        sys.path.insert(0, str(VPS))
+        self.addCleanup(sys.path.pop, 0)
+        import rollout
+        with mock.patch.object(rollout, "HTTPConnection") as connect:
+            http = connect.return_value
+            response = http.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"code":"MEASUREMENT_UNIT_RESOLVED","data":{"preferredCoreCode":"KGM"}}'
+            response.getheader.side_effect = lambda key: http.request.call_args.kwargs["headers"][key]
+            rollout.probe()
+            self.assertEqual(("127.0.0.1", 8085), connect.call_args.args)
+            self.assertIn("User-Id", http.request.call_args.kwargs["headers"])
+            response.status = 302
+            with self.assertRaises(ValueError):
+                rollout.probe()
+            response.status = 200
+            response.read.return_value = b'{"code":"MEASUREMENT_UNIT_RESOLVED","data":{"preferredCoreCode":"GRM"}}'
+            with self.assertRaises(ValueError):
+                rollout.probe()
+
+
 if __name__ == "__main__":
     unittest.main()

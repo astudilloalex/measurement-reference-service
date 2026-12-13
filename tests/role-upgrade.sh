@@ -41,6 +41,14 @@ sql postgres <deploy/pgadmin/02_database.sql
 if sql postgres <deploy/pgadmin/03_permissions.sql >"$tmp/wrong-db" 2>&1; then exit 1; fi
 grep -q 'Wrong database' "$tmp/wrong-db"
 sql "$catalog" <deploy/pgadmin/03_permissions.sql
+preflight() {
+    docker exec -i "$db" psql -XqAt -v ON_ERROR_STOP=1 -U measurement_reference_migration \
+        -d "$catalog" <deploy/vps/preflight.sql
+}
+[[ $(preflight) == t ]]
+sql "$catalog" -c 'GRANT CREATE ON SCHEMA public TO measurement_reference_runtime'
+[[ $(preflight) == f ]]
+sql "$catalog" -c 'REVOKE CREATE ON SCHEMA public FROM measurement_reference_runtime'
 docker exec -i -e FLYWAY_DB_PASSWORD "$db" psql -Xq -v ON_ERROR_STOP=1 -U postgres <<'SQL'
 \getenv password FLYWAY_DB_PASSWORD
 SET password_encryption='scram-sha-256';
@@ -78,6 +86,7 @@ SQL
 migrate "$catalog"
 snapshot "$catalog" >"$tmp/after"
 cmp "$tmp/before" "$tmp/after"
+[[ $(preflight) == t ]]
 sql "$catalog" <tests/roles.sql
 
 # V1 stays validated even though new databases use B1.
